@@ -59,7 +59,7 @@ Describe 'plan-session-driver (integracion de layout)' {
         $tokens = $null; $errors = $null
         $ast = [System.Management.Automation.Language.Parser]::ParseFile($script, [ref]$tokens, [ref]$errors)
         $commands = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() })
-        foreach ($name in @('Assert-ProjectIsRepo', 'Assert-PlanInsideRepo', 'Find-StrayControllerState', 'Resolve-BootstrapBranchAction', 'Resume-WorkBranch', 'Get-ControllerStateInfo')) {
+        foreach ($name in @('Assert-ProjectIsRepo', 'Assert-PlanInsideRepo', 'Assert-PlanMapFormat', 'Find-StrayControllerState', 'Resolve-BootstrapBranchAction', 'Resume-WorkBranch', 'Get-ControllerStateInfo')) {
             ($commands -contains $name) | Should Be $true
         }
     }

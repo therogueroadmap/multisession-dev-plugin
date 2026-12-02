@@ -296,6 +296,12 @@ if (-not $WorkDir -and $PlanFile) {
     Assert-PlanInsideRepo -RepoRoot $repoRoot -PlanFilePath $PlanFile
 }
 
+# El driver lee el nivel en la ultima columna del Dependency Map: una desviacion clara del
+# formato (columna Nivel/Level fuera de la ultima posicion) se rechaza antes de lanzar nada.
+if ($PlanFile) {
+    Assert-PlanMapFormat -PlanFilePath $PlanFile
+}
+
 $effectivePlansDir = Get-EffectivePlansDir -RepoRoot $repoRoot
 if (-not (Test-Path -LiteralPath $effectivePlansDir)) {
     New-Item -ItemType Directory -Path $effectivePlansDir -Force | Out-Null

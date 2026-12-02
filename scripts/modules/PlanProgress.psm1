@@ -1,3 +1,36 @@
+# Formato del Dependency Map que lee el driver: el nivel va en la ULTIMA columna de la tabla
+# (plantilla de writing-plans: | Task | Depends On | Level |). Si una tabla del mapa tiene una
+# columna llamada Nivel o Level que no es la ultima, el driver leeria otro numero como nivel.
+# Lanza con el motivo exacto; un plan sin seccion Dependency Map no se rechaza (compatibilidad).
+function Assert-PlanMapFormat {
+    param([Parameter(Mandatory = $true)][string]$PlanFilePath)
+
+    if (-not (Test-Path -LiteralPath $PlanFilePath)) { return }
+    $content = Get-Content -LiteralPath $PlanFilePath -Raw
+    if ($content -notmatch '(?im)^##\s+Dependency Map\b') { return }
+
+    $inMap = $false
+    $prevWasTable = $false
+    foreach ($line in ($content -split "`r?`n")) {
+        if ($line -match '^##\s+Dependency Map\b') { $inMap = $true; $prevWasTable = $false; continue }
+        if ($line -match '^##\s') { $inMap = $false }
+        if (-not $inMap) { continue }
+
+        $t = $line.Trim()
+        $isTable = $t.Length -ge 2 -and $t.StartsWith('|') -and $t.EndsWith('|')
+        # La primera fila de una tabla es su cabecera.
+        if ($isTable -and -not $prevWasTable) {
+            $cells = @([regex]::Split($t.Substring(1, $t.Length - 2), '(?<!\\)\|') | ForEach-Object { ($_ -replace '[\*`_]', '').Trim().ToLowerInvariant() })
+            $levelCols = @(0..($cells.Count - 1) | Where-Object { $cells[$_] -match '^(nivel|nível|level)\b' })
+            if ($levelCols.Count -gt 0 -and ($levelCols -notcontains ($cells.Count - 1))) {
+                $pos = $levelCols[0] + 1
+                throw "El Dependency Map de '$PlanFilePath' no sigue el formato del driver: la columna de nivel esta en la posicion $pos de $($cells.Count) y debe ser la ultima ('| Task | Depends On | Level |'). Mueve esa columna al final de la tabla y vuelve a lanzar."
+            }
+        }
+        $prevWasTable = $isTable
+    }
+}
+
 function Get-PlanProgress {
     param(
         [AllowNull()]
@@ -278,4 +311,4 @@ function Get-FinalReviewPublishName {
     return $null
 }
 
-Export-ModuleMember -Function Get-PlanProgress, Get-PlanBootstrapDecision, Get-ControllerStateInfo, Find-StrayControllerState, Test-CheckpointAdvanced, Get-SessionBudget, Get-FinalReviewPublishName
+Export-ModuleMember -Function Assert-PlanMapFormat, Get-PlanProgress, Get-PlanBootstrapDecision, Get-ControllerStateInfo, Find-StrayControllerState, Test-CheckpointAdvanced, Get-SessionBudget, Get-FinalReviewPublishName

@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-01
+
+### Added
+- `Assert-PlanMapFormat`: the driver now rejects a plan whose Dependency Map has the Level column anywhere but the last position, with the exact reason, before launching any session. Plans without a Dependency Map section are still accepted.
+
+### Changed
+- Plans that previously ran with a misplaced Level column now fail fast at start-up.
+
 ## [0.1.1] - 2026-11-24
 
 ### Added
