@@ -471,3 +471,60 @@ Describe 'Get-FinalReviewPublishName' {
         Get-FinalReviewPublishName -Path '' | Should BeNullOrEmpty
     }
 }
+
+Describe 'Assert-PlanMapFormat' {
+    function New-MapPlan {
+        param([string]$Name, [string[]]$Body)
+        $path = Join-Path $TestDrive $Name
+        Set-Content -LiteralPath $path -Value ((@('# Plan', '') + $Body) -join "`n") -Encoding utf8
+        return $path
+    }
+
+    It 'acepta la plantilla de writing-plans (Level al final)' {
+        $p = New-MapPlan 'ok1.md' @('## Dependency Map', '', '| Task | Depends On | Level |', '|---|---|---|', '| Task 1: A | none | 0 |')
+        { Assert-PlanMapFormat -PlanFilePath $p } | Should Not Throw
+    }
+
+    It 'acepta Nivel al final aunque haya columnas extra antes' {
+        $p = New-MapPlan 'ok2.md' @('## Dependency Map', '', '| Tarea | Capa | Depende de | Nivel |', '|---|---|---|---|', '| T1: A | N | ninguna | 0 |')
+        { Assert-PlanMapFormat -PlanFilePath $p } | Should Not Throw
+    }
+
+    It 'rechaza Nivel en medio con el motivo exacto (caso App Clientes)' {
+        $p = New-MapPlan 'mal1.md' @('## Dependency Map', '', '| Tarea | Depende de | Nivel | Bloque o capa |', '|---|---|---|---|', '| N1: A | ninguna | 0 | N |')
+        $msg = ''
+        try { Assert-PlanMapFormat -PlanFilePath $p } catch { $msg = $_.Exception.Message }
+        ($msg -match 'posicion 3 de 4') | Should Be $true
+        ($msg -match 'debe ser la ultima') | Should Be $true
+    }
+
+    It 'rechaza Level en primera posicion' {
+        $p = New-MapPlan 'mal2.md' @('## Dependency Map', '', '| Level | Task | Depends On |', '|---|---|---|', '| 0 | Task 1: A | none |')
+        $msg = ''
+        try { Assert-PlanMapFormat -PlanFilePath $p } catch { $msg = $_.Exception.Message }
+        ($msg -match 'debe ser la ultima') | Should Be $true
+    }
+
+    It 'revisa cada tabla del mapa, no solo la primera' {
+        $p = New-MapPlan 'mal3.md' @('## Dependency Map', '', '| Task | Depends On | Level |', '|---|---|---|', '| Task 1: A | none | 0 |', '', 'Parte E:', '', '| Tarea | Nivel | Depende de |', '|---|---|---|', '| T20: B | 6 | T1 |')
+        $msg = ''
+        try { Assert-PlanMapFormat -PlanFilePath $p } catch { $msg = $_.Exception.Message }
+        ($msg -match 'debe ser la ultima') | Should Be $true
+    }
+
+    It 'una cabecera como "Nivel del backend" al final sigue valiendo' {
+        $p = New-MapPlan 'ok3.md' @('## Dependency Map', '', '| Tarea | Depende de | Nivel del backend |', '|---|---|---|', '| T20: B | T1 | 6 |')
+        { Assert-PlanMapFormat -PlanFilePath $p } | Should Not Throw
+    }
+
+    It 'ignora tablas fuera del Dependency Map' {
+        $p = New-MapPlan 'ok4.md' @('## Dependency Map', '', '| Task | Depends On | Level |', '|---|---|---|', '| Task 1: A | none | 0 |', '', '## Decisiones', '', '| Nivel | Decision |', '|---|---|', '| 1 | x |')
+        { Assert-PlanMapFormat -PlanFilePath $p } | Should Not Throw
+    }
+
+    It 'sin seccion Dependency Map o sin archivo no lanza (compatibilidad)' {
+        $p = New-MapPlan 'ok5.md' @('## Otra cosa', '', '| Nivel | x |', '|---|---|', '| 1 | y |')
+        { Assert-PlanMapFormat -PlanFilePath $p } | Should Not Throw
+        { Assert-PlanMapFormat -PlanFilePath (Join-Path $TestDrive 'no-existe.md') } | Should Not Throw
+    }
+}
