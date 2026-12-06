@@ -864,6 +864,9 @@
     }
 
     // 2a I6: sesiones usadas (iteraciones distintas de esta corrida) frente al presupuesto.
+    // El presupuesto 'auto' es un tope: (niveles pendientes + cierre) x (1 + noProgressRetries).
+    // Las previstas (una por nivel pendiente mas el cierre) salen de dividirlo; se muestran
+    // aparte del tope para que el tope no se lea como la cantidad de sesiones del plan.
     function sessionsView(status) {
       const limits = status && status.limits;
       if (!limits || typeof limits.sessionBudget !== 'number') return null;
@@ -877,7 +880,16 @@
       if (Number.isInteger(cur) && cur > base) iters.add(cur);
       const source = typeof limits.budgetSource === 'string' && limits.budgetSource ? limits.budgetSource : null;
       const used = iters.size;
-      return { used, budget: limits.sessionBudget, source, text: `${used} / ${limits.sessionBudget}` + (source ? ` (${source})` : '') };
+      const budget = limits.sessionBudget;
+      const r = limits.noProgressRetries;
+      let expected = null;
+      if (source === 'auto' && Number.isInteger(r) && r > 0 && Number.isInteger(budget) && budget % (1 + r) === 0) {
+        expected = budget / (1 + r);
+      }
+      const text = expected != null
+        ? `${used} de ${expected} previstas · tope ${budget}`
+        : `${used} / ${budget}` + (source ? ` (${source})` : '');
+      return { used, budget, expected, source, text };
     }
 
     // 2a I6: reintentos de esta corrida frente al maximo por sesion.
@@ -2168,7 +2180,7 @@
         const iter = data.currentSession && data.currentSession.iter != null
           ? data.currentSession.iter
           : (history.length ? history[history.length - 1].iter : null);
-        $('kpi-session').textContent = iter == null ? '—' : `Sesión ${iter} · ${history.length} en historial`;
+        $('kpi-session').textContent = iter == null ? '—' : `Sesión ${iter} · ${history.length} intentos en historial`;
       });
       safeRender('kpi-elapsed', () => {
         $('kpi-elapsed').textContent = formatDuration(elapsedMs(data, Date.now())) || '—';
