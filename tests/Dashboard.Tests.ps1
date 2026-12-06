@@ -762,7 +762,29 @@ Describe 'dashboard.html (1c): logica pura y estructura' {
 '@
         $r.con.used | Should Be 2
         $r.con.text | Should Be '2 / 8 (auto)'
+        $r.con.expected | Should BeNullOrEmpty
         $r.sin | Should BeNullOrEmpty
+    }
+
+    It 'sessionsView separa las sesiones previstas del tope auto' -Skip:$noNode {
+        $r = Invoke-DashboardPure @'
+(function () {
+  const h = [{iter:1},{iter:2},{iter:3},{iter:3,attempt:1}];
+  return {
+    auto: sessionsView({history:h, currentSession:{iter:4}, limits:{sessionBudget:16, budgetSource:'auto', iterBase:0, noProgressRetries:1}}),
+    sinReintentos: sessionsView({history:h, limits:{sessionBudget:8, budgetSource:'auto', iterBase:0, noProgressRetries:0}}),
+    explicito: sessionsView({history:h, limits:{sessionBudget:10, budgetSource:'explicito', iterBase:0, noProgressRetries:1}}),
+    noDivisible: sessionsView({history:h, limits:{sessionBudget:7, budgetSource:'auto', iterBase:0, noProgressRetries:1}})
+  };
+})()
+'@
+        $r.auto.expected | Should Be 8
+        $r.auto.text | Should Be ('4 de 8 previstas ' + [char]0x00B7 + ' tope 16')
+        $r.sinReintentos.expected | Should BeNullOrEmpty
+        $r.sinReintentos.text | Should Be '3 / 8 (auto)'
+        $r.explicito.expected | Should BeNullOrEmpty
+        $r.explicito.text | Should Be '3 / 10 (explicito)'
+        $r.noDivisible.text | Should Be '3 / 7 (auto)'
     }
 
     It '2a I6: retriesView cuenta reintentos de esta corrida' -Skip:$noNode {

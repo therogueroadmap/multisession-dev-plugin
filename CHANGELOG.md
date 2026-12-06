@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- Dashboard: with an automatic session budget, the "Sesiones" tile shows the expected sessions (one per pending level plus the close) apart from the budget ceiling, for example "7 de 8 previstas · tope 16", so the ceiling no longer reads as the plan's session count. The session tile counts history entries as attempts ("intentos en historial"), since retries add entries.
+
 ## [0.2.0] - 2026-12-01
 
 ### Added
