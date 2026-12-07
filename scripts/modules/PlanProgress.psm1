@@ -82,7 +82,16 @@ function Get-PlanProgress {
     if ($ControllerStatePath -and (Test-Path -LiteralPath $ControllerStatePath)) {
         try {
             $state = Get-Content -LiteralPath $ControllerStatePath -Raw | ConvertFrom-Json
-            if ($null -ne $state.completed_levels) {
+            # Un checkpoint de otro plan (p.ej. el del tramo anterior, antes de que la
+            # sesion bootstrap lo reescriba) no aporta avance: sin esta guarda el
+            # dashboard pintaba todos los niveles como completos al arrancar. Un estado
+            # sin "plan" se sigue aceptando (formato viejo).
+            $statePlanName = if ($state.plan -is [string] -and $state.plan.Length -gt 0) { Split-Path -Leaf $state.plan } else { $null }
+            $otherPlan = $PlanFilePath -and $null -ne $statePlanName -and ($statePlanName -ne (Split-Path -Leaf $PlanFilePath))
+            if ($otherPlan) {
+                $currentLevel = $null
+            }
+            elseif ($null -ne $state.completed_levels) {
                 $currentLevel = @($state.completed_levels).Count
             }
             else {
