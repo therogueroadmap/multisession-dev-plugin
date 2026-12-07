@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-06
+
+### Added
+- `run-plan` skill: in interactive sessions it now adds, after the driver command, the estimated duration ((Dependency Map levels + 1 close) x ~15 min), a recommendation to run the follow-up in a new Claude Code session, and a copyable follow-up prompt that reads `.driver-status.json` and the final review, finishes the branch on DONE, and diagnoses from `.driver-logs/` on FAILED/STOPPED/BLOCKED. Agents, subagents, `claude -p` and driver child sessions still get only the command.
+
+### Fixed
+- Dashboard: at start-up it no longer shows every level as completed. A `.controller-state.json` checkpoint that belongs to another plan is ignored when computing the current level; a checkpoint without `plan` is still accepted.
+
 ## [0.2.1] - 2026-12-06
 
 ### Fixed
