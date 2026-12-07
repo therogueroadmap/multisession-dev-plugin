@@ -25,6 +25,27 @@ Describe 'Get-PlanProgress' {
         $progress.CurrentLevel | Should Be 1
     }
 
+    It 'ignora el avance de un checkpoint que pertenece a otro plan' {
+        $planPath = Join-Path $TestDrive 'plan-nuevo.md'
+        Set-Content -LiteralPath $planPath -Value $planContent
+        $statePath = Join-Path $TestDrive '.controller-state-otro.json'
+        Set-Content -LiteralPath $statePath -Value '{"plan": "plan-anterior.md", "completed_levels": [0,1,2,3,4], "current_level": 5, "tasks": {}}'
+
+        $progress = Get-PlanProgress -PlanFilePath $planPath -ControllerStatePath $statePath
+        $progress.TotalLevels | Should Be 2
+        $progress.CurrentLevel | Should Be $null
+    }
+
+    It 'usa el avance de un checkpoint del mismo plan' {
+        $planPath = Join-Path $TestDrive 'plan-mismo.md'
+        Set-Content -LiteralPath $planPath -Value $planContent
+        $statePath = Join-Path $TestDrive '.controller-state-mismo.json'
+        Set-Content -LiteralPath $statePath -Value '{"plan": "docs/plans/plan-mismo.md", "completed_levels": [0], "current_level": 1, "tasks": {}}'
+
+        $progress = Get-PlanProgress -PlanFilePath $planPath -ControllerStatePath $statePath
+        $progress.CurrentLevel | Should Be 1
+    }
+
     It 'ignora tablas ajenas al Dependency Map cuya ultima celda es numerica' {
         $content = @'
 # Plan
