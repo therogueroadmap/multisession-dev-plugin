@@ -140,6 +140,29 @@ Describe 'DriverProfile' {
         $relative | Should Match 'profiles\\plan\.settings\.json$'
     }
 
+    It 'Resolve-DriverProfile usa -ProfilePath cuando se pasa' {
+        Resolve-DriverProfile -ScriptRoot 'C:\d\scripts' -ProfilePath 'C:\x y\fad.settings.json' | Should Be 'C:\x y\fad.settings.json'
+    }
+
+    It 'Resolve-DriverProfile sin -ProfilePath da plan.settings.json' {
+        Resolve-DriverProfile -ScriptRoot 'C:\d\scripts' | Should Be 'C:\d\scripts\profiles\plan.settings.json'
+        Resolve-DriverProfile -ScriptRoot 'C:\d\scripts' -ProfilePath '' | Should Be 'C:\d\scripts\profiles\plan.settings.json'
+    }
+
+    It 'Get-ProfileMcpAllowed lee los servidores de allow' {
+        $p = Join-Path $TestDrive 'mcp.settings.json'
+        $doc = @{ permissions = @{ allow = @('Read', 'mcp__Atlassian__getJiraIssue', 'mcp__Atlassian', 'mcp__claude_ai_Atlassian_Rovo__search'); deny = @('Bash(git push*)') } }
+        [System.IO.File]::WriteAllText($p, ($doc | ConvertTo-Json -Depth 5))
+        $r = @(Get-ProfileMcpAllowed -Path $p)
+        $r.Count | Should Be 2
+        $r[0] | Should Be 'Atlassian'
+        $r[1] | Should Be 'claude_ai_Atlassian_Rovo'
+    }
+
+    It 'Get-ProfileMcpAllowed devuelve vacio sin MCP en allow' {
+        @(Get-ProfileMcpAllowed -Path $profilePath).Count | Should Be 0
+    }
+
     It 'Test-DriverProfile acepta la plantilla real' {
         $r = Test-DriverProfile -Path $profilePath
         $r.ok | Should Be $true

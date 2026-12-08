@@ -11,12 +11,17 @@ function New-ProfileResult {
     [pscustomobject]@{ ok = $Ok; reason = $Reason }
 }
 
-# Ruta absoluta del perfil dentro del runner. No comprueba que exista.
+# Ruta absoluta del perfil. Con -ProfilePath (perfil externo) devuelve esa ruta completa; sin el,
+# la del perfil plan dentro del runner. No comprueba que exista.
 function Resolve-DriverProfile {
     param(
-        [Parameter(Mandatory = $true)][string]$ScriptRoot
+        [Parameter(Mandatory = $true)][string]$ScriptRoot,
+        [string]$ProfilePath = ''
     )
 
+    if (-not [string]::IsNullOrWhiteSpace($ProfilePath)) {
+        return [System.IO.Path]::GetFullPath($ProfilePath)
+    }
     return [System.IO.Path]::GetFullPath((Join-Path $ScriptRoot 'profiles\plan.settings.json'))
 }
 
@@ -84,4 +89,34 @@ function Test-DriverProfile {
     return New-ProfileResult -Ok $true
 }
 
-Export-ModuleMember -Function Resolve-DriverProfile, Test-DriverProfile
+# Nombres de servidor MCP que permite el perfil: de cada entrada de permissions.allow que empieza
+# por mcp__, el segmento hasta el siguiente __ (o el final). Sin duplicados. Perfil ilegible: nada
+# (envuelve la llamada en @() para tener siempre un arreglo).
+function Get-ProfileMcpAllowed {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $names = [System.Collections.Generic.List[string]]::new()
+    try {
+        $json = [System.IO.File]::ReadAllText($Path) | ConvertFrom-Json -ErrorAction Stop
+    }
+    catch {
+        return
+    }
+
+    $permissions = $null
+    if ($null -ne $json) {
+        $pp = $json.PSObject.Properties['permissions']
+        if ($null -ne $pp) { $permissions = $pp.Value }
+    }
+    $allow = Get-ProfileList -Object $permissions -Name 'allow'
+    foreach ($entry in @($allow)) {
+        if ($entry -isnot [string] -or -not $entry.StartsWith('mcp__', [System.StringComparison]::Ordinal)) { continue }
+        $rest = $entry.Substring(5)
+        $i = $rest.IndexOf('__', [System.StringComparison]::Ordinal)
+        $name = if ($i -ge 0) { $rest.Substring(0, $i) } else { $rest }
+        if ($name -and -not $names.Contains($name)) { $names.Add($name) }
+    }
+    return [string[]]$names.ToArray()
+}
+
+Export-ModuleMember -Function Resolve-DriverProfile, Test-DriverProfile, Get-ProfileMcpAllowed

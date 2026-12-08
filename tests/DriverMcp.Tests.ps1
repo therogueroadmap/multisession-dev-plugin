@@ -86,6 +86,27 @@ Describe 'DriverMcp' {
             $inv.Hits.n | Should Be 0
         }
 
+        It 'MCP por nombre con perfil que lo permite no exige Unsafe' {
+            $plan = Get-DriverMcpPlan -AllowMcp @('Atlassian') -ProfileMode $true -ProfileAllowsMcp @('Atlassian') -GetInventory { [pscustomobject]@{ ok = $true; text = "Atlassian: https://x - Connected`nslack: https://y - Connected"; error = $null } }
+            $plan.ok | Should Be $true
+            ($plan.args -join ' ') | Should Match 'mcp__slack'
+        }
+
+        It 'MCP por nombre que el perfil no permite falla con causa propia' {
+            $plan = Get-DriverMcpPlan -AllowMcp @('slack') -ProfileMode $true -ProfileAllowsMcp @('Atlassian') -GetInventory {}
+            $plan.ok | Should Be $false
+            $plan.cause | Should Be 'mcp_no_permitido_por_perfil'
+            $plan.reason | Should Match 'slack'
+        }
+
+        It 'sin ProfileAllowsMcp el error de hoy no cambia' {
+            (Get-DriverMcpPlan -AllowMcp @('slack') -ProfileMode $true -ProfileAllowsMcp @() -GetInventory {}).cause | Should Be 'mcp_requiere_unsafe'
+        }
+
+        It "con perfil que permite MCP, '*' sigue rechazado" {
+            (Get-DriverMcpPlan -AllowMcp @('*') -ProfileMode $true -ProfileAllowsMcp @('Atlassian') -GetInventory {}).cause | Should Be 'mcp_requiere_unsafe'
+        }
+
         It "modo perfil con '*': tambien mcp_requiere_unsafe" {
             $inv = New-FakeInventory $true $fixtureText
             $plan = Get-DriverMcpPlan -AllowMcp @('*') -ProfileMode $true -GetInventory $inv.Block

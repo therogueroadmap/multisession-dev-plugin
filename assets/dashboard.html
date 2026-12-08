@@ -43,6 +43,8 @@
   .sev-critical { color: var(--red); }
   .badge-STOPPED_MAX_ITERATIONS { background: #6e768133; color: var(--muted); }
   .badge-PAUSED { background: #39c5cf33; color: var(--teal); }
+  .badge-AWAITING_HUMAN { background: #9e6a0333; color: var(--amber); border: 1px solid var(--amber); }
+  .final-panel.final-AWAITING_HUMAN { --final-color: var(--amber); }
   .badge-AWAITING { background: #9e6a0333; color: var(--amber); border: 1px solid var(--amber); }
   .pulse { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--green); margin-right: 6px; animation: p 1.4s infinite; }
   @keyframes p { 0%,100% { opacity: 1 } 50% { opacity: .3 } }
@@ -369,7 +371,7 @@
     // H1 bis: tras este tiempo seguido con el heartbeat vencido, la pagina deja de consultar.
     const STALE_STOP_MS = 600000;
     const LIVENESS_WARN_MS = 300000;
-    const FINAL_STATUSES = ['DONE', 'BLOCKED', 'FAILED', 'STOPPED', 'STOPPED_MAX_ITERATIONS'];
+    const FINAL_STATUSES = ['DONE', 'BLOCKED', 'FAILED', 'STOPPED', 'STOPPED_MAX_ITERATIONS', 'AWAITING_HUMAN'];
     // 2b: estados en los que el driver sigue vivo (la corrida no termino).
     const LIVE_STATUSES = ['RUNNING', 'PAUSED', 'AWAITING'];
     // Plazo para que el driver confirme una orden en status.control.last.
@@ -387,6 +389,12 @@
       if (s == null || s === '') return null;
       const ms = Date.parse(s);
       return isNaN(ms) ? null : ms;
+    }
+
+    // Etiqueta legible del estado global; los demas estados se muestran tal cual.
+    const STATUS_LABELS = { AWAITING_HUMAN: 'Espera una decisión' };
+    function statusLabel(globalStatus) {
+      return Object.prototype.hasOwnProperty.call(STATUS_LABELS, globalStatus) ? STATUS_LABELS[globalStatus] : globalStatus;
     }
 
     function isFinalStatus(globalStatus) {
@@ -518,7 +526,7 @@
       return iter == null ? '/activity.json' : '/activity.json?session=' + iter;
     }
 
-    const PANEL_STATUSES = ['BLOCKED', 'FAILED', 'STOPPED', 'STOPPED_MAX_ITERATIONS', 'AWAITING'];
+    const PANEL_STATUSES = ['BLOCKED', 'FAILED', 'STOPPED', 'STOPPED_MAX_ITERATIONS', 'AWAITING', 'AWAITING_HUMAN'];
 
     // Ultimo segmento de una ruta con / o \ (un driver viejo guardaba la ruta completa); null si queda vacio.
     function logLeaf(path) {
@@ -529,6 +537,9 @@
 
     // Accion sugerida segun estado final y causa del ultimo evento; la primera coincidencia gana.
     function suggestedAction(globalStatus, cause) {
+      if (globalStatus === 'AWAITING_HUMAN') {
+        return 'El driver terminó su paso y espera una decisión tuya. Decide y relanza con el comando de reanudación.';
+      }
       if (globalStatus === 'AWAITING') {
         return 'La corrida espera tu decisión: responde, reintenta o detén desde la barra de acciones antes de que venza el plazo.';
       }
@@ -602,6 +613,7 @@
         logName: logLeaf(pick('logPath')),
         errName: pick('errFile'),
         sessionId: pick('sessionId'),
+        resumeCommand: (typeof status.resumeCommand === 'string' && status.resumeCommand !== '') ? status.resumeCommand : null,
         action: suggestedAction(status.globalStatus, cause)
       };
     }
@@ -950,6 +962,22 @@
         diffText: d ? `${num(d.files)} archivos, +${num(d.insertions)} / -${num(d.deletions)}` : '—',
         cleanText: t.cleanText
       };
+    }
+
+    // Secciones del panel Rama: una por repo si el bloque trae repos; si no, una sola sin titulo (el render de siempre).
+    function gitSections(git) {
+      if (!git || typeof git !== 'object') return [];
+      if (Array.isArray(git.repos)) {
+        return git.repos.map(r => {
+          const repo = (r && typeof r === 'object') ? r : {};
+          const summary = (repo.summary && typeof repo.summary === 'object') ? repo.summary : {};
+          // El error del repo manda sobre el del resumen.
+          const merged = repo.error ? Object.assign({}, summary, { error: repo.error }) : summary;
+          return { title: String(repo.name || repo.path || ''), view: gitView(merged) || { error: 'sin datos' } };
+        });
+      }
+      const view = gitView(git);
+      return view ? [{ title: null, view }] : [];
     }
 
     // 2a I9: vista de la revision final; null si no existe. Sin counts, se muestra el markdown crudo.
@@ -1937,21 +1965,22 @@
     // 2a I8: panel Rama; todo texto de git va escapado.
     function renderGitPanel(data) {
       const panel = $('git-panel');
-      const v = gitView(data.git);
-      if (!v) {
+      const sections = gitSections(data.git);
+      if (!sections.length) {
         panel.style.display = 'none';
         return;
       }
-      if (v.error) {
-        $('git-body').innerHTML = `<div class="empty">Error de git: ${escapeHtml(v.error)}</div>`;
-      } else {
+      $('git-body').innerHTML = sections.map(sec => {
+        const v = sec.view;
+        const title = sec.title ? `<h3>${escapeHtml(sec.title)}</h3>` : '';
+        if (v.error) return `<div class="git-repo">${title}<div class="empty">Error de git: ${escapeHtml(v.error)}</div></div>`;
         const items = v.commits.map(c => `<li><code>${escapeHtml(c.hash)}</code> ${escapeHtml(c.subject)}</li>`).join('');
-        $('git-body').innerHTML =
+        return `<div class="git-repo">${title}` +
           `<div>${escapeHtml(v.branchText)}</div>` +
           `<div class="sub">${escapeHtml(v.aheadText)}</div>` +
           (items ? `<ul>${items}</ul>` : '') +
-          `<div class="sub">${escapeHtml(v.diffText)} · ${escapeHtml(v.cleanText)}</div>`;
-      }
+          `<div class="sub">${escapeHtml(v.diffText)} · ${escapeHtml(v.cleanText)}</div></div>`;
+      }).join('');
       panel.style.display = '';
     }
 
@@ -2148,9 +2177,12 @@
       $('final-cause').textContent = info.cause || '—';
       $('final-plan-reason').textContent = info.planStatusReason || '—';
       $('final-action').textContent = info.action;
-      $('final-resume').innerHTML = info.sessionId
-        ? copyableCommandHTML(resumeCommand(data.projectPath, info.sessionId))
-        : 'sin datos';
+      // AWAITING_HUMAN trae el comando listo en la raiz del status; si no, se arma con la sesion.
+      $('final-resume').innerHTML = info.resumeCommand
+        ? copyableCommandHTML(info.resumeCommand)
+        : (info.sessionId
+          ? copyableCommandHTML(resumeCommand(data.projectPath, info.sessionId))
+          : 'sin datos');
       panel.style.display = 'block';
       loadFinalLogs(info).catch(e => console.warn('dashboard: fallo al cargar los logs finales', e));
     }
@@ -2170,7 +2202,7 @@
 
       safeRender('globalStatus', () => {
         const badge = $('globalStatus');
-        badge.textContent = data.globalStatus;
+        badge.textContent = statusLabel(data.globalStatus);
         badge.className = 'badge badge-' + data.globalStatus;
       });
       safeRender('liveness', renderLiveness);

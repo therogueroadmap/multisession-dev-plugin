@@ -168,4 +168,38 @@ function Get-GitSummary {
     }
 }
 
-Export-ModuleMember -Function Get-GitSummary
+# Resumen de varios repos (un workspace con repos hermanos). Cada repo lleva su rama
+# leida aparte con rev-parse, porque Get-GitSummary la deja en $null cuando no hay
+# rama base. Nunca lanza: el fallo de un repo queda en su error y el resto sigue.
+function Get-GitSummaryMulti {
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][AllowEmptyString()][string[]]$RepoRoots,
+        [string]$GitPath = 'git',
+        [int]$TimeoutSeconds = 15
+    )
+
+    $repos = @(
+        foreach ($root in $RepoRoots) {
+            $name = ''
+            $branch = $null
+            $err = $null
+            $summary = $null
+            try {
+                $name = Split-Path -Leaf ($root.TrimEnd('\', '/'))
+                $base = $null
+                try { $base = Resolve-WorkspaceBaseBranch -RepoRoot $root } catch { $base = $null }
+                try {
+                    $branch = (Invoke-GitSummaryStep -GitPath $GitPath -RepoRoot $root -Subcommand 'rev-parse' -Arguments @('--abbrev-ref', 'HEAD') -TimeoutSeconds $TimeoutSeconds).Trim()
+                }
+                catch { $err = $_.Exception.Message }
+                $summary = Get-GitSummary -RepoRoot $root -BaseBranch $base -GitPath $GitPath -TimeoutSeconds $TimeoutSeconds
+                if (-not $err) { $err = $summary.error }
+            }
+            catch { $err = $_.Exception.Message }
+            [ordered]@{ path = $root; name = $name; branch = $branch; summary = $summary; error = $err }
+        }
+    )
+    return [ordered]@{ repos = $repos }
+}
+
+Export-ModuleMember -Function Get-GitSummary, Get-GitSummaryMulti

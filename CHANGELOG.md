@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
+### Added
+- External step mode (`-StepCommand`, `-StepWorkDir`): an external command decides each launch with the `launch`, `done`, `await` and `failed` actions; the driver needs no repo and manages no branches. Mutually exclusive with `-PlanFile`.
+- `-ProfilePath`: external permissions profile for both modes, with the same validation as `plan.settings.json`.
+- MCP by name with a profile: `-AllowMcp` is accepted without `-UnsafeSkipPermissions` when `-ProfilePath` allows those tools.
+- Final state `AWAITING_HUMAN` and its notice, for a run that waits for a person's decision.
+- Dashboard: git summary for each repo in `add_dirs`.
+
+### Changed
+- None in plan mode.
+
 ## [0.2.2] - 2026-12-06
 
 ### Added
