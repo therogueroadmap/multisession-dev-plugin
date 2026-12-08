@@ -1623,11 +1623,12 @@ while (($iter - $iterBase) -lt $sessionBudget) {
     $canRetry = ($failure.Kind -eq 'transient') -and ($attempt -lt $MaxTransientRetries) -and $killedOk
     $stopsByD1 = ($failure.Kind -eq 'permanent') -or ($failure.Kind -eq 'transient' -and -not $canRetry)
 
-    # Modo paso externo: sin reintento transitorio pendiente, el paso decide como sigue la corrida
-    # (Resolve-ExternalStepOutcome en lugar de Resolve-SessionOutcome). Un intento que se reintenta no
-    # consulta el paso, asi que no suma a la racha sin avance.
+    # Modo paso externo: sin reintento transitorio pendiente ni fallo que cierre por D1 (permanente o
+    # transitorios agotados), el paso decide como sigue la corrida (Resolve-ExternalStepOutcome en lugar de
+    # Resolve-SessionOutcome). Un intento que se reintenta o que cierra por D1 no consulta el paso, asi que
+    # no suma a la racha sin avance; el cierre por D1 sigue el camino del modo de planes (FAILED exit_no_cero).
     $stepAfter = $null; $stepOutcome = $null
-    if ($stepMode -and -not $hung -and -not $canRetry) {
+    if ($stepMode -and -not $hung -and -not $canRetry -and -not $stopsByD1) {
         $stepAfter = Invoke-ExternalStep -Command $StepCommand -WorkingDirectory $repoRoot
         $stepOutcome = Resolve-ExternalStepOutcome -Before $step -After $stepAfter -NoProgressStreak $noProgressStreak -NoProgressRetries $NoProgressRetries
         if (-not $cause -and $stepOutcome.Cause) { $cause = $stepOutcome.Cause }
@@ -1712,7 +1713,13 @@ while (($iter - $iterBase) -lt $sessionBudget) {
         break
     }
 
-    if ($stepMode) {
+    if ($stepMode -and $stopsByD1) {
+        # Fallo permanente o transitorios agotados: mismo cierre que el modo de planes (Resolve-DriverDecision
+        # da FAILED con 'exit code N' y la causa es exit_no_cero), sin consultar el paso ni sumar a la racha.
+        $outcome = [pscustomobject]@{ Cause = $cause; Decision = (Resolve-DriverDecision -ExitCode $exitCode -LastLine ''); CountsAsNoProgress = $false; IsRetry = $false; CloseGateApplied = $false; PlanStatusForEvent = $null }
+        $advanced = $null
+    }
+    elseif ($stepMode) {
         if ($stepOutcome.CountsAsNoProgress) { $noProgressStreak++ } else { $noProgressStreak = 0 }
         $stepNote = if ($stopsByD1) { " ($($failure.Kind), reintentos: $attempt)" } else { '' }
         if ($stepOutcome.IsRetry) { Write-Host "Sesion $iter sin avance del paso (mismo fingerprint) -- se reintenta el mismo paso." }
@@ -1777,6 +1784,9 @@ while (($iter - $iterBase) -lt $sessionBudget) {
     }
     # Ola 2b (P3): punto entre sesiones al final de la iteracion (pausa pedida, detener).
     $between = Invoke-DriverBetweenPoint
+    # Una pausa pedida durante la sesion se procesa aqui: el estado externo pudo cambiar, asi que el paso
+    # consultado antes de pausar ya no vale y la iteracion siguiente lo consulta de nuevo.
+    if ($between.Paused) { $nextStep = $null }
     if ($between.Stop) { $finalStatus = $between.Stop.Status; $finalReason = $between.Stop.Reason; $finalCause = $between.Stop.Cause; break }
 }
 }

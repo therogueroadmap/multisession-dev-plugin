@@ -3404,7 +3404,9 @@ Describe 'plan-session-driver (paso externo: punta a punta)' -Tag 'Slow' {
             [Parameter(Mandatory = $true)][string]$Name,
             [Parameter(Mandatory = $true)][object[]]$ClaudeSteps,
             [Parameter(Mandatory = $true)][object[]]$StepResponses,
-            [string[]]$DriverArgs = @()
+            [string[]]$DriverArgs = @(),
+            # Guion que se llama cada 250 ms mientras el driver vive, con el directorio de trabajo del driver.
+            [scriptblock]$WhileRunning
         )
 
         if ((Get-Content -LiteralPath $stepDriverScript -Raw) -notmatch 'PLAN_DRIVER_CLAUDE_PATH') {
@@ -3450,7 +3452,22 @@ Describe 'plan-session-driver (paso externo: punta a punta)' -Tag 'Slow' {
 
             $launch = Start-HeadlessProcess -FilePath (Get-Process -Id $PID).Path -ArgumentList $argv -StdoutPath $outFile -StderrPath $errFile -WorkingDirectory $root
             # Hasta 4 sesiones (o una de 90 s) mas el margen del watchdog.
-            $exited = $launch.Process.WaitForExit(300000)
+            $exited = $false
+            if ($WhileRunning) {
+                $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                try {
+                    while (-not $exited -and $sw.ElapsedMilliseconds -lt 300000) {
+                        $exited = $launch.Process.WaitForExit(250)
+                        if (-not $exited) { & $WhileRunning $workDir }
+                    }
+                }
+                catch {
+                    $null = Stop-ProcessTree -ProcessId $launch.Process.Id
+                    & $launch.Cleanup
+                    throw
+                }
+            }
+            else { $exited = $launch.Process.WaitForExit(300000) }
             if (-not $exited) {
                 $null = Stop-ProcessTree -ProcessId $launch.Process.Id
                 & $launch.Cleanup
@@ -3552,6 +3569,61 @@ Describe 'plan-session-driver (paso externo: punta a punta)' -Tag 'Slow' {
         @($run.Calls).Count | Should Be 4
         $run.StepCalls | Should Be 4
         Get-StepFakeArg $run.Calls[1] '--resume' | Should Not BeNullOrEmpty
+    }
+
+    It 'una pausa pedida durante la sesión descarta el paso reusado y lo consulta de nuevo' {
+        $name = 'paso-pausa'
+        $root = Get-StepRoot $name
+        $pauseJson = ([ordered]@{ id = '33333333-3333-4333-8333-333333333333'; action = 'pause'; params = [ordered]@{}; requestedAt = '2026-10-27T20:00:00Z' } | ConvertTo-Json -Compress -Depth 4)
+        $s1 = New-StepClaudeOk
+        # El claude falso escribe la orden de pausa (relativa a la raiz) y duerme 3 s para que el driver la vea en la sesion.
+        $s1.writeFiles = [ordered]@{ '.fad\unattended\u1\.driver-control.json' = $pauseJson }
+        $s1.sleepSeconds = 3
+        $resumeJson = ([ordered]@{ id = '33333333-3333-4333-9333-333333333334'; action = 'resume'; params = [ordered]@{}; requestedAt = '2026-10-27T20:00:01Z' } | ConvertTo-Json -Compress -Depth 4)
+        $seen = @{}
+        $watch = {
+            param($workDir)
+            if ($seen.ContainsKey('paused')) { return }
+            $sp = Join-Path $workDir '.driver-status.json'
+            if (-not (Test-Path -LiteralPath $sp)) { return }
+            $st = try { Get-DriverStatus -StatusPath $sp } catch { $null }
+            if ($st -and $st.globalStatus -eq 'PAUSED') {
+                $seen['paused'] = $true
+                $tmp = Join-Path $workDir '.driver-control.json.tmp'
+                [System.IO.File]::WriteAllText($tmp, $resumeJson, [System.Text.UTF8Encoding]::new($false))
+                Move-Item -LiteralPath $tmp -Destination (Join-Path $workDir '.driver-control.json') -Force
+            }
+        }
+        # Consultas del paso: antes de la sesion 1 (f1), tras ella (f2, queda reusado), tras reanudar (f3: debe consultarse de nuevo), tras la sesion 2 (done).
+        $run = Invoke-FakeStepRun -Name $name -ClaudeSteps @($s1, (New-StepClaudeOk)) -StepResponses @(
+            (New-StepLaunch $root 'f1' 'prompt uno'), (New-StepLaunch $root 'f2' 'prompt viejo'), (New-StepLaunch $root 'f3' 'prompt nuevo'),
+            [ordered]@{ action = 'done'; reason = 'completed' }) -WhileRunning $watch
+
+        $seen.ContainsKey('paused') | Should Be $true
+        $run.Status.globalStatus | Should Be 'DONE'
+        @($run.Calls).Count | Should Be 2
+        Get-StepFakeArg $run.Calls[1] '-p' | Should Be 'prompt nuevo'
+        $run.StepCalls | Should Be 4
+    }
+
+    It 'fallo permanente cierra FAILED con la causa del fallo, sin consultar el paso ni sumar sin avance' {
+        $name = 'paso-permanente'
+        $root = Get-StepRoot $name
+        $perm = [ordered]@{ exitCode = 1; stdout = @('{"type":"result","subtype":"error_during_execution","is_error":true,"api_error_status":401,"result":"API Error: 401 Unauthorized"}'); stderr = @(); writeFiles = $null; sleepSeconds = 0 }
+        $f1 = New-StepLaunch $root 'f1'
+        $run = Invoke-FakeStepRun -Name $name -ClaudeSteps @($perm, (New-StepClaudeOk), (New-StepClaudeOk)) -StepResponses @($f1, $f1, $f1, $f1) -DriverArgs @('-NoProgressRetries', '1')
+
+        $run.Status.globalStatus | Should Be 'FAILED'
+        # Igual que el modo de planes: el motivo es el codigo de salida y la causa va en el evento de la sesion.
+        $run.Status.reason | Should Be 'exit code 1'
+        $run.Status.cause | Should Not Be 'sin_avance'
+        $last = @($run.Status.history)[-1]
+        $last.cause | Should Be 'exit_no_cero'
+        $last.failureKind | Should Be 'permanent'
+        $last.failureMatch | Should Be 'http_401'
+        @($run.Calls).Count | Should Be 1
+        # Solo la consulta previa a la sesion: el fallo no consulta el paso.
+        $run.StepCalls | Should Be 1
     }
 
     It 'no exige repo ni comprueba ramas en una raíz que no es repo' {
