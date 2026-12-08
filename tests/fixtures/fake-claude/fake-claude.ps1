@@ -10,9 +10,11 @@
 #
 # Paso i (i = contador):
 #   { "exitCode": <int>, "stdout": [<lineas>], "stderr": [<lineas>],
-#     "writeFiles": { "<ruta relativa al cwd>": "<contenido>" } | null, "sleepSeconds": <int> | 0 }
+#     "writeFiles": { "<ruta relativa al cwd>": "<contenido>" } | null, "sleepSeconds": <int> | 0,
+#     "touchFile": "<ruta absoluta>" | null, "touchEverySeconds": <int> | 0 }
 # Orden: escribe writeFiles (crea carpetas), duerme sleepSeconds, escribe stdout y
-# stderr linea a linea, y sale con exitCode.
+# stderr linea a linea, y sale con exitCode. Con touchFile y touchEverySeconds, durante
+# la espera actualiza el mtime de touchFile cada touchEverySeconds (lo crea si falta).
 # Sin paso para la llamada i: escribe en stderr "fake-claude: sin paso para la llamada i"
 # y sale con 99.
 
@@ -66,7 +68,21 @@ if ($null -ne $step.writeFiles) {
     }
 }
 
-if ($step.sleepSeconds -and [int]$step.sleepSeconds -gt 0) { Start-Sleep -Seconds ([int]$step.sleepSeconds) }
+$touchFile = if ($step.PSObject.Properties['touchFile']) { [string]$step.touchFile } else { '' }
+$touchEvery = if ($step.PSObject.Properties['touchEverySeconds']) { [int]$step.touchEverySeconds } else { 0 }
+if ($step.sleepSeconds -and [int]$step.sleepSeconds -gt 0) {
+    if ($touchFile -and $touchEvery -gt 0) {
+        $remaining = [int]$step.sleepSeconds
+        while ($remaining -gt 0) {
+            $chunk = [Math]::Min($touchEvery, $remaining)
+            Start-Sleep -Seconds $chunk
+            $remaining -= $chunk
+            if (Test-Path -LiteralPath $touchFile) { (Get-Item -LiteralPath $touchFile).LastWriteTimeUtc = [datetime]::UtcNow }
+            else { [System.IO.File]::WriteAllText($touchFile, 'tick', [System.Text.UTF8Encoding]::new($false)) }
+        }
+    }
+    else { Start-Sleep -Seconds ([int]$step.sleepSeconds) }
+}
 
 $out = [Console]::OpenStandardOutput()
 foreach ($line in @($step.stdout)) { if ($null -ne $line) { Write-Utf8Line -Stream $out -Text ([string]$line) } }

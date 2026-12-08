@@ -45,6 +45,19 @@ Describe 'plan-session-driver (integracion de layout)' {
         ($commands -contains 'Resolve-BackgroundCeilingEnv') | Should Be $true
         ($commands -contains 'Get-LastNonEmptyLine') | Should Be $false
     }
+    It 'modo paso externo: declara StepCommand, StepWorkDir y ProfilePath y usa ExternalStep' {
+        $script = Join-Path $moduleRoot 'scripts\plan-session-driver.ps1'
+        $tokens = $null; $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($script, [ref]$tokens, [ref]$errors)
+        $errors.Count | Should Be 0
+        $declared = @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
+        foreach ($name in @('StepCommand', 'StepWorkDir', 'ProfilePath')) {
+            ($declared -contains $name) | Should Be $true
+        }
+        $commands = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() })
+        ($commands -contains 'Invoke-ExternalStep') | Should Be $true
+        ($commands -contains 'Resolve-ExternalStepOutcome') | Should Be $true
+    }
     It 'pasa -Environment a Start-HeadlessProcess' {
         $script = Join-Path $moduleRoot 'scripts\plan-session-driver.ps1'
         $tokens = $null; $errors = $null
@@ -3358,5 +3371,282 @@ Describe 'plan-session-driver (Ola 2c: AWAITING, A1, A4, A6 y tope de costo)' {
         $iMcp = $text.IndexOf('$finalCause = $mcpPlan.cause')
         $iProfile | Should BeGreaterThan 0
         $iMcp | Should BeGreaterThan $iProfile
+    }
+}
+
+Describe 'plan-session-driver (paso externo: punta a punta)' -Tag 'Slow' {
+    Import-Module (Join-Path $moduleRoot 'scripts\modules\ProcessLauncher.psm1') -Force
+    Import-Module (Join-Path $moduleRoot 'scripts\modules\DriverStatus.psm1') -Force
+
+    $stepDriverScript = Join-Path $moduleRoot 'scripts\plan-session-driver.ps1'
+    $stepFakeClaude = Join-Path $moduleRoot 'tests\fixtures\fake-claude\fake-claude.ps1'
+    $fakeStep = Join-Path $moduleRoot 'tests\fixtures\fake-step\fake-step.ps1'
+
+    function New-StepClaudeOk([string]$Text = 'Hecho.') {
+        return [ordered]@{ exitCode = 0; stdout = @('{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.01,"result":"' + $Text + '"}'); stderr = @(); writeFiles = $null; sleepSeconds = 0 }
+    }
+    function New-StepClaudeTransitorio {
+        return [ordered]@{ exitCode = 1; stdout = @('{"type":"result","subtype":"error_during_execution","is_error":true,"api_error_status":529,"result":"API Error: 529 Overloaded"}'); stderr = @(); writeFiles = $null; sleepSeconds = 0 }
+    }
+    # Respuesta launch del paso; add_dirs son los dos repos de la raiz (rutas con espacio).
+    function New-StepLaunch([string]$Root, [string]$Fingerprint, [string]$Prompt = $null, [string[]]$WatchPaths = @()) {
+        $p = if ($Prompt) { $Prompt } else { "/hacer $Fingerprint" }
+        return [ordered]@{
+            action = 'launch'; prompt = $p; effort = 'low'; fingerprint = $Fingerprint
+            progress = [ordered]@{ label = "ticket · $Fingerprint"; done = 1; total = 3 }
+            add_dirs = @((Join-Path $Root 'api'), (Join-Path $Root 'web')); watch_paths = @($WatchPaths)
+        }
+    }
+    function Get-StepRoot([string]$Name) { return (Join-Path $TestDrive "$Name\proj raiz") }
+
+    function Invoke-FakeStepRun {
+        param(
+            [Parameter(Mandatory = $true)][string]$Name,
+            [Parameter(Mandatory = $true)][object[]]$ClaudeSteps,
+            [Parameter(Mandatory = $true)][object[]]$StepResponses,
+            [string[]]$DriverArgs = @()
+        )
+
+        if ((Get-Content -LiteralPath $stepDriverScript -Raw) -notmatch 'PLAN_DRIVER_CLAUDE_PATH') {
+            throw 'El driver no tiene el gancho PLAN_DRIVER_CLAUDE_PATH: no se lanza (lanzaria el claude real)'
+        }
+
+        # Raiz con espacio que NO es repo, con dos repos hermanos en ramas distintas.
+        $root = Get-StepRoot $Name
+        New-Item -ItemType Directory -Path $root -Force | Out-Null
+        foreach ($r in @(@('api', 'rama-api'), @('web', 'rama-web'))) {
+            $repo = Join-Path $root $r[0]
+            New-Item -ItemType Directory -Path $repo -Force | Out-Null
+            git -C $repo init -q | Out-Null
+            Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value $r[0] -Encoding ascii
+            git -C $repo add README.md | Out-Null
+            git -C $repo -c user.name=t -c user.email=t@example.com commit -q -m init | Out-Null
+            git -C $repo checkout -q -b $r[1] | Out-Null
+        }
+        $workDir = Join-Path $root '.fad\unattended\u1'
+
+        $scenario = Join-Path $TestDrive "$Name-guion.json"
+        Set-Content -LiteralPath $scenario -Value (ConvertTo-Json -InputObject @($ClaudeSteps) -Depth 6) -Encoding utf8
+        $stepScenario = Join-Path $TestDrive "$Name-paso.json"
+        Set-Content -LiteralPath $stepScenario -Value (ConvertTo-Json -InputObject @($StepResponses) -Depth 8) -Encoding utf8
+        $stepCounter = Join-Path $TestDrive "$Name-paso.count"
+
+        $argv = @('-NoProfile', '-File', $stepDriverScript, '-ProjectPath', $root,
+            '-StepCommand', "pwsh -NoProfile -File `"$fakeStep`"", '-StepWorkDir', $workDir,
+            '-LivenessPollSeconds', '1', '-LivenessTimeoutMinutes', '1', '-RetryBackoffSeconds', '0', '-NoToast') + $DriverArgs
+
+        $names = @('PLAN_DRIVER_CLAUDE_PATH', 'PLAN_DRIVER_NO_DASHBOARD', 'FAKE_CLAUDE_SCENARIO', 'FAKE_STEP_SCENARIO', 'FAKE_STEP_COUNTER', 'PLAN_DRIVER_AWAIT_WITHOUT_DASHBOARD')
+        $saved = @{}
+        foreach ($n in $names) { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
+        $outFile = Join-Path $TestDrive "$Name-out.txt"
+        $errFile = Join-Path $TestDrive "$Name-err.txt"
+        try {
+            [Environment]::SetEnvironmentVariable('PLAN_DRIVER_CLAUDE_PATH', $stepFakeClaude)
+            [Environment]::SetEnvironmentVariable('PLAN_DRIVER_NO_DASHBOARD', '1')
+            [Environment]::SetEnvironmentVariable('FAKE_CLAUDE_SCENARIO', $scenario)
+            [Environment]::SetEnvironmentVariable('FAKE_STEP_SCENARIO', $stepScenario)
+            [Environment]::SetEnvironmentVariable('FAKE_STEP_COUNTER', $stepCounter)
+            [Environment]::SetEnvironmentVariable('PLAN_DRIVER_AWAIT_WITHOUT_DASHBOARD', $null)
+
+            $launch = Start-HeadlessProcess -FilePath (Get-Process -Id $PID).Path -ArgumentList $argv -StdoutPath $outFile -StderrPath $errFile -WorkingDirectory $root
+            # Hasta 4 sesiones (o una de 90 s) mas el margen del watchdog.
+            $exited = $launch.Process.WaitForExit(300000)
+            if (-not $exited) {
+                $null = Stop-ProcessTree -ProcessId $launch.Process.Id
+                & $launch.Cleanup
+                throw "El driver de prueba '$Name' no termino en 300 s; se mato su arbol de procesos"
+            }
+            & $launch.Cleanup
+            $exitCode = $launch.Process.ExitCode
+        }
+        finally {
+            foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) }
+        }
+
+        $output = ''
+        foreach ($f in @($outFile, $errFile)) {
+            if (Test-Path -LiteralPath $f) { $output += (Get-Content -LiteralPath $f -Raw -ErrorAction SilentlyContinue) }
+        }
+        $statusPath = Join-Path $workDir '.driver-status.json'
+        $status = if (Test-Path -LiteralPath $statusPath) { Get-DriverStatus -StatusPath $statusPath } else { $null }
+        $calls = @()
+        if (Test-Path -LiteralPath "$scenario.calls.jsonl") {
+            $calls = @(Get-Content -LiteralPath "$scenario.calls.jsonl" -Encoding utf8 | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
+        }
+        $stepCalls = if (Test-Path -LiteralPath $stepCounter) { [int](Get-Content -LiteralPath $stepCounter -Raw).Trim() } else { 0 }
+        return [pscustomobject]@{
+            Output = $output; ExitCode = $exitCode; Status = $status; Calls = $calls; StepCalls = $stepCalls
+            Root = $root; WorkDir = $workDir
+        }
+    }
+
+    function Get-StepFakeArg($Call, [string]$Flag) {
+        $a = @($Call.args)
+        $i = [Array]::IndexOf($a, $Flag)
+        if ($i -lt 0 -or $i + 1 -ge $a.Count) { return $null }
+        return $a[$i + 1]
+    }
+
+    It 'relanza mientras el paso dice launch y cierra DONE' {
+        $name = 'paso-done'
+        $root = Get-StepRoot $name
+        $run = Invoke-FakeStepRun -Name $name -ClaudeSteps @((New-StepClaudeOk), (New-StepClaudeOk)) -StepResponses @(
+            (New-StepLaunch $root 'f1' 'prompt uno'), (New-StepLaunch $root 'f2' 'prompt dos'),
+            [ordered]@{ action = 'done'; reason = 'completed'; summary = 'PR 1' })
+
+        $run.Status.globalStatus | Should Be 'DONE'
+        $run.Status.summary | Should Be 'PR 1'
+        @($run.Calls).Count | Should Be 2
+        # El paso corre antes de la primera sesion y una vez tras cada sesion.
+        $run.StepCalls | Should Be 3
+        Get-StepFakeArg $run.Calls[0] '-p' | Should Be 'prompt uno'
+        Get-StepFakeArg $run.Calls[1] '-p' | Should Be 'prompt dos'
+        Get-StepFakeArg $run.Calls[0] '--effort' | Should Be 'low'
+        @($run.Status.history).Count | Should Be 2
+        $run.Output | Should Not Match 'Rama lista para integrar'
+        $run.Output | Should Match 'Resumen: PR 1'
+    }
+
+    It 'cierra AWAITING_HUMAN con resume_command' {
+        $name = 'paso-await'
+        $root = Get-StepRoot $name
+        $run = Invoke-FakeStepRun -Name $name -ClaudeSteps @((New-StepClaudeOk)) -StepResponses @(
+            (New-StepLaunch $root 'f1'), [ordered]@{ action = 'await'; reason = 'cp3'; resume_command = '/fad-next-ticket --ticket X-1 --resume' })
+
+        $run.Status.globalStatus | Should Be 'AWAITING_HUMAN'
+        $run.Status.resumeCommand | Should Be '/fad-next-ticket --ticket X-1 --resume'
+        $run.Status.reason | Should Be 'cp3'
+        @($run.Calls).Count | Should Be 1
+    }
+
+    It 'cierra FAILED si el paso falla' {
+        $name = 'paso-failed'
+        $root = Get-StepRoot $name
+        $run = Invoke-FakeStepRun -Name $name -ClaudeSteps @((New-StepClaudeOk)) -StepResponses @(
+            (New-StepLaunch $root 'f1'), '{"error":"boom"}')
+
+        $run.Status.globalStatus | Should Be 'FAILED'
+        $run.Status.reason | Should Match 'boom'
+        $run.Status.cause | Should Be 'paso_fallido'
+    }
+
+    It 'mismo fingerprint agota -NoProgressRetries y cierra FAILED sin_avance' {
+        $name = 'paso-sin-avance'
+        $root = Get-StepRoot $name
+        $f1 = New-StepLaunch $root 'f1'
+        $run = Invoke-FakeStepRun -Name $name -ClaudeSteps @((New-StepClaudeOk), (New-StepClaudeOk), (New-StepClaudeOk)) -StepResponses @($f1, $f1, $f1, $f1) -DriverArgs @('-NoProgressRetries', '1')
+
+        $run.Status.globalStatus | Should Be 'FAILED'
+        $run.Status.cause | Should Be 'sin_avance'
+        @($run.Calls).Count | Should Be 2
+    }
+
+    It 'un fallo transitorio no suma sin avance' {
+        $name = 'paso-transitorio'
+        $root = Get-StepRoot $name
+        $run = Invoke-FakeStepRun -Name $name -ClaudeSteps @((New-StepClaudeTransitorio), (New-StepClaudeOk), (New-StepClaudeOk), (New-StepClaudeOk)) -StepResponses @(
+            (New-StepLaunch $root 'f1'), (New-StepLaunch $root 'f1'), (New-StepLaunch $root 'f2'), [ordered]@{ action = 'done'; reason = 'completed' }) -DriverArgs @('-NoProgressRetries', '1')
+
+        $run.Status.globalStatus | Should Be 'DONE'
+        # El intento transitorio se reintenta con --resume sin consultar el paso.
+        @($run.Calls).Count | Should Be 4
+        $run.StepCalls | Should Be 4
+        Get-StepFakeArg $run.Calls[1] '--resume' | Should Not BeNullOrEmpty
+    }
+
+    It 'no exige repo ni comprueba ramas en una raíz que no es repo' {
+        $name = 'paso-sin-repo'
+        $root = Get-StepRoot $name
+        $run = Invoke-FakeStepRun -Name $name -ClaudeSteps @((New-StepClaudeOk)) -StepResponses @(
+            (New-StepLaunch $root 'f1'), [ordered]@{ action = 'done'; reason = 'completed' })
+
+        $run.Status.globalStatus | Should Be 'DONE'
+        (Test-Path -LiteralPath (Join-Path $root '.git')) | Should Be $false
+        (Test-Path -LiteralPath (Join-Path $root 'docs\superpowers\plans\.driver-status.json')) | Should Be $false
+        (Test-Path -LiteralPath (Join-Path $run.WorkDir '.driver-status.json')) | Should Be $true
+        (Test-Path -LiteralPath (Join-Path $run.WorkDir '.driver-logs')) | Should Be $true
+        $run.Status.workBranch | Should BeNullOrEmpty
+    }
+
+    It 'pasa --add-dir por cada add_dirs y respeta espacios' {
+        $name = 'paso-add-dir'
+        $root = Get-StepRoot $name
+        $run = Invoke-FakeStepRun -Name $name -ClaudeSteps @((New-StepClaudeOk)) -StepResponses @(
+            (New-StepLaunch $root 'f1'), [ordered]@{ action = 'done'; reason = 'completed' })
+
+        $a = @($run.Calls[0].args)
+        $dirs = @(for ($i = 0; $i -lt $a.Count - 1; $i++) { if ($a[$i] -eq '--add-dir') { $a[$i + 1] } })
+        $dirs.Count | Should Be 2
+        $dirs[0] | Should Be (Join-Path $root 'api')
+        $dirs[1] | Should Be (Join-Path $root 'web')
+        $dirs[0].Contains('proj raiz') | Should Be $true
+    }
+
+    It 'el bloque git trae un resumen por repo' {
+        $name = 'paso-git'
+        $root = Get-StepRoot $name
+        $run = Invoke-FakeStepRun -Name $name -ClaudeSteps @((New-StepClaudeOk)) -StepResponses @(
+            (New-StepLaunch $root 'f1'), [ordered]@{ action = 'done'; reason = 'completed' })
+
+        $repos = @($run.Status.git.repos)
+        $repos.Count | Should Be 2
+        ($repos | Where-Object { $_.name -eq 'api' }).branch | Should Be 'rama-api'
+        ($repos | Where-Object { $_.name -eq 'web' }).branch | Should Be 'rama-web'
+        $run.Status.totalLevels | Should Be 3
+        $run.Status.currentLevel | Should Be 1
+    }
+
+    It 'el vigilante no mata una sesión callada mientras cambia un watch_path' {
+        $name = 'paso-watch'
+        $root = Get-StepRoot $name
+        $watched = Join-Path $root '.fad\estado.json'
+        $quiet = [ordered]@{ exitCode = 0; stdout = @('{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.01,"result":"Hecho."}')
+            stderr = @(); writeFiles = $null; sleepSeconds = 90; touchFile = $watched; touchEverySeconds = 10 }
+        $run = Invoke-FakeStepRun -Name $name -ClaudeSteps @($quiet) -StepResponses @(
+            (New-StepLaunch $root 'f1' -WatchPaths @($watched)), [ordered]@{ action = 'done'; reason = 'completed' })
+
+        $run.Status.globalStatus | Should Be 'DONE'
+        @($run.Calls).Count | Should Be 1
+        @($run.Status.history | Where-Object { $_.cause -eq 'colgada' }).Count | Should Be 0
+    }
+
+    It '-StepCommand y -PlanFile juntos abortan' {
+        $root = Join-Path $TestDrive 'paso-excluyentes'
+        New-Item -ItemType Directory -Path $root -Force | Out-Null
+        $out = & (Get-Process -Id $PID).Path -NoProfile -File $stepDriverScript -ProjectPath $root -PlanFile 'x.md' -StepCommand 'echo {}' -StepWorkDir (Join-Path $root 'w') -NoToast 2>&1 | Out-String
+        $LASTEXITCODE | Should Not Be 0
+        $out | Should Match 'excluyentes'
+        (Test-Path -LiteralPath (Join-Path $root 'w')) | Should Be $false
+    }
+
+    It '-StepCommand sin -StepWorkDir aborta' {
+        $root = Join-Path $TestDrive 'paso-sin-workdir'
+        New-Item -ItemType Directory -Path $root -Force | Out-Null
+        $out = & (Get-Process -Id $PID).Path -NoProfile -File $stepDriverScript -ProjectPath $root -StepCommand 'echo {}' -NoToast 2>&1 | Out-String
+        $LASTEXITCODE | Should Not Be 0
+        $out | Should Match '-StepWorkDir es obligatorio'
+    }
+
+    It 'MCP por nombre con -ProfilePath que lo permite arranca sin Unsafe' {
+        $name = 'paso-mcp'
+        $root = Get-StepRoot $name
+        $profileJson = Get-Content -LiteralPath (Join-Path $moduleRoot 'scripts\profiles\plan.settings.json') -Raw | ConvertFrom-Json
+        $profileJson.permissions.allow = @($profileJson.permissions.allow) + @('mcp__Atlassian__*')
+        $profileFile = Join-Path $TestDrive 'perfil externo.json'
+        Set-Content -LiteralPath $profileFile -Value ($profileJson | ConvertTo-Json -Depth 8) -Encoding utf8
+        $inventory = [ordered]@{ exitCode = 0; stdout = @(Get-Content -LiteralPath (Join-Path $moduleRoot 'tests\fixtures\mcp-list.txt') -Encoding utf8); stderr = @(); writeFiles = $null; sleepSeconds = 0 }
+
+        $run = Invoke-FakeStepRun -Name $name -ClaudeSteps @($inventory, (New-StepClaudeOk)) -StepResponses @(
+            (New-StepLaunch $root 'f1'), [ordered]@{ action = 'done'; reason = 'completed' }) -DriverArgs @('-ProfilePath', $profileFile, '-AllowMcp', 'Atlassian')
+
+        $run.Status.globalStatus | Should Be 'DONE'
+        $run.Status.cause | Should Not Be 'mcp_requiere_unsafe'
+        $run.Status.mcp.mode | Should Be 'allowlist'
+        $run.Status.permissions.mode | Should Be 'profile'
+        $run.Status.permissions.profile | Should Be 'perfil externo.json'
+        # La llamada 1 es el inventario; la 2, la sesion con el perfil externo.
+        @($run.Calls).Count | Should Be 2
+        Get-StepFakeArg $run.Calls[1] '--settings' | Should Be $profileFile
+        ((@($run.Calls[1].args)) -contains '--dangerously-skip-permissions') | Should Be $false
     }
 }

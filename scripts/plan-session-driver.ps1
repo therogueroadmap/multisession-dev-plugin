@@ -94,15 +94,39 @@ param(
     [string[]]$AllowMcp = @(),
 
     # Omite el toast de Windows del aviso final (los tests lo usan siempre).
-    [switch]$NoToast
+    [switch]$NoToast,
+
+    # Modo paso externo: un comando decide cada sesion (launch, done, await, failed). Excluyente con
+    # -PlanFile. En este modo el driver no exige repo ni gestiona ramas.
+    [string]$StepCommand,
+
+    # Carpeta de .driver-status.json, .driver-logs/ y demas archivos del driver en modo paso externo.
+    # Obligatoria con -StepCommand; se crea si no existe.
+    [string]$StepWorkDir,
+
+    # Perfil de permisos externo (los dos modos); reemplaza a profiles\plan.settings.json con la misma validacion.
+    [string]$ProfilePath
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Modo paso externo: se valida antes de tocar nada (ni status ni carpetas).
+$stepMode = -not [string]::IsNullOrWhiteSpace($StepCommand)
+if ($stepMode -and -not [string]::IsNullOrWhiteSpace($PlanFile)) {
+    throw '-StepCommand y -PlanFile son excluyentes'
+}
+if ($stepMode -and [string]::IsNullOrWhiteSpace($StepWorkDir)) {
+    throw '-StepWorkDir es obligatorio con -StepCommand'
+}
 
 $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $modulesDir = Join-Path $scriptRoot 'modules'
 $assetsDir = Join-Path (Split-Path -Parent $scriptRoot) 'assets'
 
+# ExternalStep va primero: importa ProcessLauncher y DriverInterrupt con -Force dentro de su
+# ambito, y eso las quitaria de este script si ya estuvieran cargadas; las importaciones de
+# abajo las vuelven a cargar aqui.
+Import-Module (Join-Path $modulesDir 'ExternalStep.psm1') -Force
 Import-Module (Join-Path $modulesDir 'StatusLine.psm1') -Force
 Import-Module (Join-Path $modulesDir 'LogReader.psm1') -Force
 Import-Module (Join-Path $modulesDir 'DriverStatus.psm1') -Force
@@ -125,8 +149,11 @@ Import-Module (Join-Path $modulesDir 'DriverMcp.psm1') -Force
 # Ola 3 (D8): permisos de las sesiones. Por defecto el perfil plan (--settings); con
 # -UnsafeSkipPermissions vuelve el flag de permisos saltados, que solo aparece en esta rama.
 # El perfil se valida aqui; si es invalido, el bucle principal cierra FAILED perfil_invalido
-# antes de lanzar nada.
-$profilePath = Resolve-DriverProfile -ScriptRoot $scriptRoot
+# antes de lanzar nada. -ProfilePath cambia el perfil por uno externo con la misma validacion.
+# PowerShell no distingue mayusculas: $profilePath pisa al parametro -ProfilePath, asi que se
+# guarda antes si el perfil es externo.
+$externalProfile = -not [string]::IsNullOrWhiteSpace($ProfilePath)
+$profilePath = Resolve-DriverProfile -ScriptRoot $scriptRoot -ProfilePath $ProfilePath
 $profileCheck = if ($UnsafeSkipPermissions) { $null } else { Test-DriverProfile -Path $profilePath }
 $permissionArgs = if ($UnsafeSkipPermissions) { @('--dangerously-skip-permissions') } else { @('--settings', $profilePath) }
 if ($UnsafeSkipPermissions) { Write-Warning 'Permisos: sin restricciones (-UnsafeSkipPermissions)' }
@@ -235,6 +262,22 @@ PLAN_STATUS: BLOCKED: <motivo breve>
   caso no escribas la línea PENDIENTE)
 '@
 
+$plansDir = $null
+$originalPlanFile = $null
+if ($stepMode) {
+    # Modo paso externo: ProjectPath es la raiz de trabajo (no se valida como repo) y los archivos
+    # del driver viven en -StepWorkDir. No hay plan, checkpoint ni ramas que preparar.
+    if (-not (Test-Path -LiteralPath $ProjectPath -PathType Container)) {
+        throw "-ProjectPath '$ProjectPath' no existe."
+    }
+    $repoRoot = (Resolve-Path -LiteralPath $ProjectPath).ProviderPath
+    $effectivePlansDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StepWorkDir)
+    if (-not (Test-Path -LiteralPath $effectivePlansDir)) {
+        New-Item -ItemType Directory -Path $effectivePlansDir -Force | Out-Null
+    }
+}
+else {
+# Modo de planes. El cuerpo no se reindenta (mismo criterio que el try exterior del archivo).
 $repoRoot = Resolve-RepoRoot -ProjectPath $ProjectPath -WorkDir $WorkDir
 if ($WorkDir) {
     if (-not (Test-Path -LiteralPath $repoRoot)) {
@@ -309,9 +352,12 @@ if (-not (Test-Path -LiteralPath $effectivePlansDir)) {
 if ($WorkDir -and $PlanFile) {
     $PlanFile = Copy-PlanIfMissing -PlanFilePath $PlanFile -DestPlansDir $effectivePlansDir
 }
+}
+# Fin de la preparacion del modo de planes.
 
 $statusPath = Join-Path $effectivePlansDir '.driver-status.json'
-$controllerStatePath = Join-Path $effectivePlansDir '.controller-state.json'
+# Sin checkpoint en modo paso externo: el avance lo mide el fingerprint del paso.
+$controllerStatePath = if ($stepMode) { $null } else { Join-Path $effectivePlansDir '.controller-state.json' }
 $logsDir = Join-Path $effectivePlansDir '.driver-logs'
 if (-not (Test-Path -LiteralPath $logsDir)) {
     New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
@@ -444,10 +490,14 @@ if ($PlanFile) {
 # D7: archivado del status previo y herencia del historial. $iterBase es el
 # numero de sesion con el que arranca esta corrida (0 si no hereda).
 $iterBase = 0
-try { $firstDecision = Get-PlanBootstrapDecision -PlanFilePath $PlanFile -ControllerStatePath $controllerStatePath -FinalReviewMarkerPath $finalReviewMarkerPath } catch { Write-Warning "No se pudo calcular la decision inicial: $($_.Exception.Message)"; $firstDecision = [pscustomobject]@{ Mode = 'bootstrap' } }
+# Modo paso externo: no hay decision de plan ni herencia del historial (la herencia exige plan y rama).
+$firstDecision = [pscustomobject]@{ Mode = 'bootstrap' }
+if (-not $stepMode) {
+    try { $firstDecision = Get-PlanBootstrapDecision -PlanFilePath $PlanFile -ControllerStatePath $controllerStatePath -FinalReviewMarkerPath $finalReviewMarkerPath } catch { Write-Warning "No se pudo calcular la decision inicial: $($_.Exception.Message)"; $firstDecision = [pscustomobject]@{ Mode = 'bootstrap' } }
+}
 try { $archive = Save-DriverStatusArchive -StatusPath $statusPath } catch { Write-Warning "No se pudo archivar el status previo: $($_.Exception.Message)"; $archive = $null }
 $inherit = $false
-if ($archive -and $archive.Readable) {
+if (-not $stepMode -and $archive -and $archive.Readable) {
     try { $inherit = Test-DriverStatusInheritable -Previous $archive.Previous -PlanFile $PlanFile -CurrentBranch (Get-CurrentBranch -RepoRoot $repoRoot) -FirstMode $firstDecision.Mode } catch { Write-Warning "No se pudo evaluar la herencia del historial: $($_.Exception.Message)"; $inherit = $false }
 }
 $previousRun = $null
@@ -503,9 +553,13 @@ function Publish-DriverTasks {
 # sesion, en vez de caer al modo sesiones hasta que un nivel complete. currentLevel
 # sale del controller-state si ya existe (reanudacion); si no, queda null y no se
 # abre entrada en levelHistory.
-$initialProgress = Get-PlanProgress -PlanFilePath $PlanFile -ControllerStatePath $controllerStatePath
-Set-DriverStatusProgress -StatusPath $statusPath -TotalLevels $initialProgress.TotalLevels -CurrentLevel $initialProgress.CurrentLevel -LevelTaskCounts $initialProgress.LevelTaskCounts | Out-Null
-Publish-DriverTasks
+# En modo paso externo el avance llega con cada paso (progress), no del plan.
+$initialProgress = $null
+if (-not $stepMode) {
+    $initialProgress = Get-PlanProgress -PlanFilePath $PlanFile -ControllerStatePath $controllerStatePath
+    Set-DriverStatusProgress -StatusPath $statusPath -TotalLevels $initialProgress.TotalLevels -CurrentLevel $initialProgress.CurrentLevel -LevelTaskCounts $initialProgress.LevelTaskCounts | Out-Null
+    Publish-DriverTasks
+}
 
 # Fase 4 (M12): presupuesto de sesiones. Un -MaxIterations explicito (> 0) se
 # respeta; con 0 se deriva del plan: (niveles pendientes + cierre pendiente) x
@@ -549,7 +603,9 @@ Publish-DriverLimits
 # Ola 3 (D8): modo de permisos de la corrida, una vez al arrancar. Con perfil invalido no se escribe el bloque.
 try {
     if ($UnsafeSkipPermissions -or $profileCheck.ok) {
-        Set-DriverStatusBlock -StatusPath $statusPath -Name permissions -Value ([ordered]@{ mode = $(if ($UnsafeSkipPermissions) { 'unsafe' } else { 'profile' }); profile = $(if ($UnsafeSkipPermissions) { $null } else { 'plan' }) }) | Out-Null
+        # El perfil se publica como 'plan' (el del plugin) o por el nombre del archivo externo (-ProfilePath).
+        $profileName = if ($UnsafeSkipPermissions) { $null } elseif ($externalProfile) { Split-Path -Leaf $profilePath } else { 'plan' }
+        Set-DriverStatusBlock -StatusPath $statusPath -Name permissions -Value ([ordered]@{ mode = $(if ($UnsafeSkipPermissions) { 'unsafe' } else { 'profile' }); profile = $profileName }) | Out-Null
     }
 }
 catch { Write-Warning "No se pudo publicar permissions: $($_.Exception.Message)" }
@@ -600,6 +656,14 @@ $closeBase = $null
 $iter = $iterBase
 $finalStatus = $null
 $finalReason = $null
+# Modo paso externo: comando para retomar (AWAITING_HUMAN) y resumen (DONE) del final; el paso vigente
+# y el que devolvio el paso tras la ultima sesion, que se reusa como el siguiente para no correrlo dos veces.
+$finalResumeCommand = $null
+$finalSummary = $null
+$step = $null
+$nextStep = $null
+# Un --add-dir por cada add_dirs del paso vigente; vacio en el modo de planes.
+$stepAddDirArgs = @()
 # Fase 2 (M9): sesiones seguidas sin avance del checkpoint, y si la rama de
 # trabajo ya se preparo en esta corrida (un reintento puede volver a bootstrap).
 $noProgressStreak = 0
@@ -636,7 +700,10 @@ if ($claudePath -like '*.ps1') {
 
 # Ola 6 (DT-22..24): MCP que ven las sesiones. El inventario ("claude mcp list") solo corre en
 # Unsafe con una lista que no es '*'. Con el plan invalido, el bucle cierra FAILED antes de lanzar.
-$mcpPlan = Get-DriverMcpPlan -AllowMcp $AllowMcp -ProfileMode (-not $UnsafeSkipPermissions) -GetInventory { Invoke-McpInventory -File $claudeFile -PrefixArgs $claudePrefixArgs }
+# En modo perfil, los MCP que permite el perfil (mcp__<nombre>__*) habilitan -AllowMcp sin Unsafe.
+$profileAllowsMcp = [string[]]@()
+if (-not $UnsafeSkipPermissions) { $profileAllowsMcp = [string[]]@(Get-ProfileMcpAllowed -Path $profilePath) }
+$mcpPlan = Get-DriverMcpPlan -AllowMcp $AllowMcp -ProfileMode (-not $UnsafeSkipPermissions) -GetInventory { Invoke-McpInventory -File $claudeFile -PrefixArgs $claudePrefixArgs } -ProfileAllowsMcp $profileAllowsMcp
 $mcpArgs = [string[]]@($mcpPlan.args)
 if ($mcpPlan.warning) { Write-Warning $mcpPlan.warning }
 if ($mcpPlan.ok) {
@@ -657,14 +724,67 @@ function Get-LivenessFingerprint {
     # el tamano de stderr y el mtime de .controller-state.json (que
     # rogue-workflow:subagent-driven-development actualiza al cerrar cada nivel). Cualquiera
     # de las cuatro senales cambiando cuenta como progreso.
-    param($Proc, [string]$LogPath, [string]$ErrLogPath, [string]$ControllerStatePath)
+    # Modo paso externo: los watch_paths del paso suman su firma (mtime) a la huella, para que una
+    # sesion que espera callada una tarea en background no se tome por colgada.
+    param($Proc, [string]$LogPath, [string]$ErrLogPath, [string]$ControllerStatePath, [string[]]$WatchPaths = @())
 
     $Proc.Refresh()
     $cpuTicks = $Proc.TotalProcessorTime.Ticks
     $outSize = if (Test-Path -LiteralPath $LogPath) { (Get-Item -LiteralPath $LogPath).Length } else { 0 }
     $errSize = if (Test-Path -LiteralPath $ErrLogPath) { (Get-Item -LiteralPath $ErrLogPath).Length } else { 0 }
     $stateStamp = if ($ControllerStatePath -and (Test-Path -LiteralPath $ControllerStatePath)) { (Get-Item -LiteralPath $ControllerStatePath).LastWriteTimeUtc.Ticks } else { 0 }
-    return "$cpuTicks|$outSize|$errSize|$stateStamp"
+    $fingerprint = "$cpuTicks|$outSize|$errSize|$stateStamp"
+    if (@($WatchPaths).Count -gt 0) { $fingerprint += '|' + (Get-WatchPathsSignature -Paths $WatchPaths) }
+    return $fingerprint
+}
+
+function Get-SessionEffort {
+    # Effort de la sesion: en modo paso externo el del paso (o -LevelEffort si no trae); en el de
+    # planes, el de cierre o el de nivel. Se recalcula en cada intento: un set-params aplica al siguiente.
+    if ($stepMode -and $null -ne $step -and $step.Effort) { return [string]$step.Effort }
+    $sessionEffort = if ($decision.Mode -eq 'close') { $CloseEffort } else { $LevelEffort }
+    return $sessionEffort
+}
+
+function Get-StepAddDirArgs {
+    # Modo paso externo: un --add-dir por cada add_dirs del paso; cada ruta va como un solo
+    # argumento (Start-HeadlessProcess usa ArgumentList), asi que los espacios se respetan.
+    param($Step)
+    $out = @()
+    if ($null -ne $Step) {
+        foreach ($dir in @($Step.AddDirs)) { if ($dir) { $out += @('--add-dir', [string]$dir) } }
+    }
+    return , $out
+}
+
+function Get-StepGitSummary {
+    # Modo paso externo: resumen git por repo de los add_dirs del paso (Get-GitSummaryMulti nunca lanza).
+    param($Step)
+    $roots = [string[]]@($(if ($null -ne $Step) { $Step.AddDirs }) | Where-Object { $_ })
+    return (Get-GitSummaryMulti -RepoRoots $roots)
+}
+
+function Publish-StepState {
+    # Modo paso externo, antes de lanzar la sesion: el progress del paso (label, done, total)
+    # reemplaza al Dependency Map en el dashboard (el label va como motivo) y el bloque git trae
+    # un resumen por repo. Nunca lanza.
+    param($Step)
+    try {
+        $p = $Step.Progress
+        if ($null -ne $p) {
+            $total = $null; $done = $null; $label = $null
+            if ($p.PSObject.Properties['total'] -and $null -ne $p.total) { $total = [int]$p.total }
+            if ($p.PSObject.Properties['done'] -and $null -ne $p.done) { $done = [int]$p.done }
+            if ($p.PSObject.Properties['label'] -and $p.label) { $label = [string]$p.label }
+            Set-DriverStatusProgress -StatusPath $statusPath -TotalLevels $total -CurrentLevel $done | Out-Null
+            if ($label) { Set-DriverStatusReason -StatusPath $statusPath -Reason $label | Out-Null }
+        }
+    }
+    catch [System.Management.Automation.PipelineStoppedException] { throw }
+    catch { Write-Warning "No se pudo publicar el avance del paso: $($_.Exception.Message)" }
+    try { Set-DriverStatusBlock -StatusPath $statusPath -Name git -Value (Get-StepGitSummary -Step $Step) | Out-Null }
+    catch [System.Management.Automation.PipelineStoppedException] { throw }
+    catch { Write-Warning "No se pudo publicar el estado de git: $($_.Exception.Message)" }
 }
 
 function Save-SessionStreamLog {
@@ -690,7 +810,9 @@ function Save-SessionStreamLog {
 function Publish-DriverPhase {
     # Ola 2a: publica el bloque phase. Sin -Decision recalcula la decision (tras
     # una sesion). Nunca lanza: un fallo de status no debe tumbar el driver.
+    # En modo paso externo no hay fase de plan: no se publica.
     param($Decision = $null)
+    if ($stepMode) { return }
     try {
         if ($null -eq $Decision) { $Decision = Get-PlanBootstrapDecision -PlanFilePath $PlanFile -ControllerStatePath $controllerStatePath -FinalReviewMarkerPath $finalReviewMarkerPath }
         $completedBy = $null
@@ -706,9 +828,10 @@ function Publish-DriverPhase {
 function Publish-DriverGit {
     # Ola 2a: publica el bloque git. Get-GitSummary nunca lanza; el try cubre la
     # escritura del status.
+    # En modo paso externo publica un resumen por repo de los add_dirs del paso.
     param([AllowNull()][string]$BaseBranch)
     try {
-        $summary = Get-GitSummary -RepoRoot $repoRoot -BaseBranch $BaseBranch
+        $summary = if ($stepMode) { Get-StepGitSummary -Step $step } else { Get-GitSummary -RepoRoot $repoRoot -BaseBranch $BaseBranch }
         Set-DriverStatusBlock -StatusPath $statusPath -Name git -Value $summary | Out-Null
     }
     catch { Write-Warning "No se pudo publicar el estado de git: $($_.Exception.Message)" }
@@ -1150,8 +1273,8 @@ function Invoke-DriverAwaitPoint {
         $script:priorCause = $Cause
     }
     # Prepara el intento (misma forma que el reintento D1: un set-params aplicado en la espera vale para el intento).
-    $script:sessionEffort = if ($decision.Mode -eq 'close') { $CloseEffort } else { $LevelEffort }
-    $script:claudeArgs = @('-p', $promptText) + $permissionArgs + $mcpArgs + @('--model', $Model, '--effort', $script:sessionEffort, '--output-format', 'stream-json', '--verbose', '--session-id', $sessionId)
+    $script:sessionEffort = Get-SessionEffort
+    $script:claudeArgs = @('-p', $promptText) + $permissionArgs + $mcpArgs + $stepAddDirArgs + @('--model', $Model, '--effort', $script:sessionEffort, '--output-format', 'stream-json', '--verbose', '--session-id', $sessionId)
     $script:resumedSessionId = $sessionId
     $script:attemptArgs = ConvertTo-RetryClaudeArgs -Arguments $script:claudeArgs -Prompt $resumePrompt -SessionFlag '--resume' -SessionValue $sessionId
     $script:attempt = $attempt + 1
@@ -1171,6 +1294,27 @@ while (($iter - $iterBase) -lt $sessionBudget) {
         $ap = Invoke-DriverAwaitPoint -Origin tope_costo -Status STOPPED -Reason $capReason -Cause 'tope_costo' -Resumable $false -AnswerMode new -KillConfirmed $true
         if ($ap -eq 'final') { break }
     }
+
+    if ($stepMode) {
+        # Modo paso externo: el paso decide. Se reusa el que devolvio tras la sesion anterior, salvo
+        # que la corrida haya estado en pausa (el estado pudo cambiar mientras tanto).
+        if ($between.Paused) { $nextStep = $null }
+        if ($null -ne $nextStep) { $step = $nextStep; $nextStep = $null }
+        else { $step = Invoke-ExternalStep -Command $StepCommand -WorkingDirectory $repoRoot }
+        if ($step.Action -ne 'launch') {
+            # done, await o failed: cierra sin lanzar sesion (DONE, AWAITING_HUMAN o FAILED).
+            $stepOutcome = Resolve-ExternalStepOutcome -Before $step -After $step -NoProgressStreak $noProgressStreak -NoProgressRetries $NoProgressRetries
+            $finalStatus = $stepOutcome.GlobalStatus; $finalReason = $stepOutcome.Reason; $finalCause = $stepOutcome.Cause
+            $finalResumeCommand = $stepOutcome.ResumeCommand; $finalSummary = $stepOutcome.Summary
+            Write-Host "Paso externo: $($step.Action) -> $finalStatus $finalReason"
+            break
+        }
+        $decision = [pscustomobject]@{ Mode = 'step' }
+        $stepAddDirArgs = Get-StepAddDirArgs -Step $step
+        Publish-StepState -Step $step
+    }
+    else {
+    # Modo de planes. El cuerpo no se reindenta (mismo criterio que el try exterior del archivo).
     $decision = Get-PlanBootstrapDecision -PlanFilePath $PlanFile -ControllerStatePath $controllerStatePath -FinalReviewMarkerPath $finalReviewMarkerPath
     Publish-DriverPhase -Decision $decision
 
@@ -1266,6 +1410,8 @@ while (($iter - $iterBase) -lt $sessionBudget) {
         try { Set-DriverStatusReason -StatusPath $statusPath -Reason $d2Text | Out-Null }
         catch { Write-Warning "No se pudo publicar el motivo de D2: $($_.Exception.Message)" }
     }
+    }
+    # Fin de la decision del modo de planes.
 
     $iter++
     $timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -1293,14 +1439,16 @@ while (($iter - $iterBase) -lt $sessionBudget) {
         }
     }
     $promptText = if ($decision.Mode -eq 'close') { $CLOSE_PROMPT.Replace('__BASE__', $closeBaseText) } else { $LEVEL_PROMPT }
+    # Modo paso externo: el prompt es el del paso, tal cual.
+    if ($stepMode) { $promptText = $step.Prompt }
     # Ola 2c (A1): la decision del usuario sobre un bloqueo viaja como seccion final del prompt de la sesion nueva.
     if ($pendingDecisionText) { $promptText = Add-DriverDecisionSection -Prompt $promptText -Text $pendingDecisionText; $pendingDecisionText = $null }
     # Fase 2 (M3/M9): checkpoint antes de la sesion, para medir si avanzo.
     $stateBefore = if ($PlanFile) { Get-ControllerStateInfo -ControllerStatePath $controllerStatePath -PlanFilePath $PlanFile } else { $null }
     $sessionId = [guid]::NewGuid().ToString()
-    $sessionEffort = if ($decision.Mode -eq 'close') { $CloseEffort } else { $LevelEffort }
+    $sessionEffort = Get-SessionEffort
     # --output-format stream-json exige --verbose en modo -p.
-    $claudeArgs = @('-p', $promptText) + $permissionArgs + $mcpArgs + @('--model', $Model, '--effort', $sessionEffort, '--output-format', 'stream-json', '--verbose', '--session-id', $sessionId)
+    $claudeArgs = @('-p', $promptText) + $permissionArgs + $mcpArgs + $stepAddDirArgs + @('--model', $Model, '--effort', $sessionEffort, '--output-format', 'stream-json', '--verbose', '--session-id', $sessionId)
 
     # Ola 1b (D1): estado de los intentos de esta sesion. Un reintento no toca $iter
     # ni el presupuesto de sesiones: lo acota $MaxTransientRetries.
@@ -1345,8 +1493,10 @@ while (($iter - $iterBase) -lt $sessionBudget) {
 
     # Watchdog de vida: mientras cambie la huella (CPU/stdout/stderr/controller-state)
     # se resetea el contador; si queda identica durante $LivenessTimeoutMinutes
-    # minutos seguidos, se considera colgada.
-    $lastFingerprint = Get-LivenessFingerprint -Proc $proc -LogPath $streamPath -ErrLogPath $errLogPath -ControllerStatePath $controllerStatePath
+    # minutos seguidos, se considera colgada. En modo paso externo $controllerStatePath es
+    # $null y cuentan los watch_paths del paso.
+    $sessionWatchPaths = if ($stepMode -and $null -ne $step) { [string[]]@($step.WatchPaths) } else { [string[]]@() }
+    $lastFingerprint = Get-LivenessFingerprint -Proc $proc -LogPath $streamPath -ErrLogPath $errLogPath -ControllerStatePath $controllerStatePath -WatchPaths $sessionWatchPaths
     $lastProgressAt = Get-Date
     $hung = $false
     $dashboardStop = $false
@@ -1360,7 +1510,7 @@ while (($iter - $iterBase) -lt $sessionBudget) {
         }
         if ($proc.HasExited -or $dashboardStop) { break }
 
-        $currentFingerprint = Get-LivenessFingerprint -Proc $proc -LogPath $streamPath -ErrLogPath $errLogPath -ControllerStatePath $controllerStatePath
+        $currentFingerprint = Get-LivenessFingerprint -Proc $proc -LogPath $streamPath -ErrLogPath $errLogPath -ControllerStatePath $controllerStatePath -WatchPaths $sessionWatchPaths
         if ($currentFingerprint -ne $lastFingerprint) {
             $lastFingerprint = $currentFingerprint
             $lastProgressAt = Get-Date
@@ -1424,33 +1574,42 @@ while (($iter - $iterBase) -lt $sessionBudget) {
         # Get-LogTail y Resolve-SessionOutcome no cambian.
         $saved = Save-SessionStreamLog -StreamPath $streamPath -LogPath $logPath -Model $attemptModel -Effort $sessionEffort -WithStream
 
-        # La marca se busca en la cola del log (ultima marca valida en las ultimas
-        # $PLAN_STATUS_TAIL_LINES lineas no vacias), no solo en la ultima linea.
-        # Resolve-SessionOutcome aplica tambien la compuerta de cierre: una sesion
-        # "close" que declara DONE sin marcador de revision final se degrada a
-        # BLOCKED; una re-corrida reintenta el cierre (Get-PlanBootstrapDecision
-        # vuelve a modo "close" al ver que falta el marcador).
-        $tailLines = @(Get-LogTail -Path $logPath -MaxLines $PLAN_STATUS_TAIL_LINES)
-        $markerExists = [bool]($finalReviewMarkerPath -and (Test-Path -LiteralPath $finalReviewMarkerPath))
-
-        # Fase 2 (M3/M9): evidencia para clasificar la sesion. En "close" el avance
-        # es el marcador de revision final; en los niveles, el checkpoint. Sin plan
-        # no se mide ($null) y se conserva el comportamiento anterior.
-        $advanced = $null
-        if ($PlanFile) {
-            if ($decision.Mode -eq 'close') {
-                $advanced = $markerExists
-            }
-            else {
-                $stateAfter = Get-ControllerStateInfo -ControllerStatePath $controllerStatePath -PlanFilePath $PlanFile
-                $advanced = Test-CheckpointAdvanced -Before $stateBefore -After $stateAfter
-            }
-        }
         $errTailLines = @(Get-LogTail -Path $errLogPath -MaxLines $PLAN_STATUS_TAIL_LINES)
+        if ($stepMode) {
+            # Modo paso externo: no hay marca ni checkpoint; el resultado lo decide el paso tras la
+            # sesion (mas abajo). Aqui solo se clasifica el fallo del proceso para los reintentos D1.
+            $outcome = $null
+            $cause = if ($exitCode -ne 0) { 'exit_no_cero' } else { $null }
+            $failureInput = [pscustomobject]@{ Cause = $cause }
+        }
+        else {
+            # La marca se busca en la cola del log (ultima marca valida en las ultimas
+            # $PLAN_STATUS_TAIL_LINES lineas no vacias), no solo en la ultima linea.
+            # Resolve-SessionOutcome aplica tambien la compuerta de cierre: una sesion
+            # "close" que declara DONE sin marcador de revision final se degrada a
+            # BLOCKED; una re-corrida reintenta el cierre (Get-PlanBootstrapDecision
+            # vuelve a modo "close" al ver que falta el marcador).
+            $tailLines = @(Get-LogTail -Path $logPath -MaxLines $PLAN_STATUS_TAIL_LINES)
+            $markerExists = [bool]($finalReviewMarkerPath -and (Test-Path -LiteralPath $finalReviewMarkerPath))
 
-        $outcome = Resolve-SessionOutcome -ExitCode $exitCode -TailLines $tailLines -Mode $decision.Mode -FinalReviewMarkerExists $markerExists -MarkerRelativePath $markerRelativeForPrompt -Advanced $advanced -ErrTailLines $errTailLines -NoProgressStreak $noProgressStreak -NoProgressRetries $NoProgressRetries
-        $cause = $outcome.Cause
-        $failureInput = $outcome
+            # Fase 2 (M3/M9): evidencia para clasificar la sesion. En "close" el avance
+            # es el marcador de revision final; en los niveles, el checkpoint. Sin plan
+            # no se mide ($null) y se conserva el comportamiento anterior.
+            $advanced = $null
+            if ($PlanFile) {
+                if ($decision.Mode -eq 'close') {
+                    $advanced = $markerExists
+                }
+                else {
+                    $stateAfter = Get-ControllerStateInfo -ControllerStatePath $controllerStatePath -PlanFilePath $PlanFile
+                    $advanced = Test-CheckpointAdvanced -Before $stateBefore -After $stateAfter
+                }
+            }
+
+            $outcome = Resolve-SessionOutcome -ExitCode $exitCode -TailLines $tailLines -Mode $decision.Mode -FinalReviewMarkerExists $markerExists -MarkerRelativePath $markerRelativeForPrompt -Advanced $advanced -ErrTailLines $errTailLines -NoProgressStreak $noProgressStreak -NoProgressRetries $NoProgressRetries
+            $cause = $outcome.Cause
+            $failureInput = $outcome
+        }
     }
     # Cubre el cierre de los dos caminos (colgada y normal).
     try { Set-DriverStatusHeartbeat -StatusPath $statusPath | Out-Null } catch { Write-Warning "No se pudo escribir el heartbeat del driver: $($_.Exception.Message)" }
@@ -1463,6 +1622,16 @@ while (($iter - $iterBase) -lt $sessionBudget) {
     # Sin kill confirmado no se reintenta: un segundo claude --resume correria junto al primero sobre el mismo repo.
     $canRetry = ($failure.Kind -eq 'transient') -and ($attempt -lt $MaxTransientRetries) -and $killedOk
     $stopsByD1 = ($failure.Kind -eq 'permanent') -or ($failure.Kind -eq 'transient' -and -not $canRetry)
+
+    # Modo paso externo: sin reintento transitorio pendiente, el paso decide como sigue la corrida
+    # (Resolve-ExternalStepOutcome en lugar de Resolve-SessionOutcome). Un intento que se reintenta no
+    # consulta el paso, asi que no suma a la racha sin avance.
+    $stepAfter = $null; $stepOutcome = $null
+    if ($stepMode -and -not $hung -and -not $canRetry) {
+        $stepAfter = Invoke-ExternalStep -Command $StepCommand -WorkingDirectory $repoRoot
+        $stepOutcome = Resolve-ExternalStepOutcome -Before $step -After $stepAfter -NoProgressStreak $noProgressStreak -NoProgressRetries $NoProgressRetries
+        if (-not $cause -and $stepOutcome.Cause) { $cause = $stepOutcome.Cause }
+    }
 
     Add-DriverStatusEvent -StatusPath $statusPath -Iter $iter -ExitCode $exitCode -PlanStatus $(if ($outcome) { $outcome.PlanStatusForEvent } else { $null }) -LogPath (Split-Path -Leaf $logPath) -SessionId $sessionId -PlanStatusReason $(if ($outcome) { $outcome.PlanStatusReasonForEvent } else { $null }) -Cause $cause -Telemetry $telemetry -StreamFile (Split-Path -Leaf $streamPath) -ErrFile (Split-Path -Leaf $errLogPath) -Attempt $attempt -FailureKind $(if ($failure.Kind -ne 'none') { $failure.Kind } else { $null }) -FailureMatch $failure.Match -ResumedSessionId $resumedSessionId -PriorCause $priorCause -TransientRetries $(if ($stopsByD1) { $attempt } else { $null }) | Out-Null
     Publish-DriverPhase
@@ -1511,8 +1680,8 @@ while (($iter - $iterBase) -lt $sessionBudget) {
         }
 
         # Ola 2b (PB-9): un set-params aplica al intento siguiente; el effort y los argumentos se recalculan.
-        $sessionEffort = if ($decision.Mode -eq 'close') { $CloseEffort } else { $LevelEffort }
-        $claudeArgs = @('-p', $promptText) + $permissionArgs + $mcpArgs + @('--model', $Model, '--effort', $sessionEffort, '--output-format', 'stream-json', '--verbose', '--session-id', $sessionId)
+        $sessionEffort = Get-SessionEffort
+        $claudeArgs = @('-p', $promptText) + $permissionArgs + $mcpArgs + $stepAddDirArgs + @('--model', $Model, '--effort', $sessionEffort, '--output-format', 'stream-json', '--verbose', '--session-id', $sessionId)
 
         if ($resumeMissing) {
             # Respaldo: la sesion a reanudar no existe; el intento k usa una sesion nueva y el prompt original.
@@ -1540,6 +1709,22 @@ while (($iter - $iterBase) -lt $sessionBudget) {
         if ($ap -eq 'resume') { continue }
         if ($ap -eq 'new') { break }
         $stopLoop = $true
+        break
+    }
+
+    if ($stepMode) {
+        if ($stepOutcome.CountsAsNoProgress) { $noProgressStreak++ } else { $noProgressStreak = 0 }
+        $stepNote = if ($stopsByD1) { " ($($failure.Kind), reintentos: $attempt)" } else { '' }
+        if ($stepOutcome.IsRetry) { Write-Host "Sesion $iter sin avance del paso (mismo fingerprint) -- se reintenta el mismo paso." }
+        Write-Host "Resultado sesion $iter -> paso $($stepAfter.Action) $($stepOutcome.GlobalStatus) $($stepOutcome.Reason)$stepNote"
+        if (-not $stepOutcome.ShouldContinue) {
+            $finalStatus = $stepOutcome.GlobalStatus; $finalReason = $stepOutcome.Reason; $finalCause = $stepOutcome.Cause
+            $finalResumeCommand = $stepOutcome.ResumeCommand; $finalSummary = $stepOutcome.Summary
+            $stopLoop = $true
+            break
+        }
+        # El paso de despues de esta sesion es el de la siguiente: no se vuelve a correr.
+        $nextStep = $stepAfter
         break
     }
 
@@ -1581,12 +1766,15 @@ while (($iter - $iterBase) -lt $sessionBudget) {
     # Fin del bucle de intentos (D1).
     if ($stopLoop) { break }
 
-    $progress = Get-PlanProgress -PlanFilePath $PlanFile -ControllerStatePath $controllerStatePath
-    $progressLevel = $progress.CurrentLevel
-    # D2 persistente: si la iteracion cerro por current_level, no se vuelve a publicar el nivel del checkpoint.
-    if ($decision.Mode -eq 'close' -and $decision.CompletedBy -eq 'current_level') { $progressLevel = $decision.TotalLevels }
-    Set-DriverStatusProgress -StatusPath $statusPath -TotalLevels $progress.TotalLevels -CurrentLevel $progressLevel -LevelTaskCounts $progress.LevelTaskCounts | Out-Null
-    Publish-DriverTasks
+    # En modo paso externo el avance se publica con el paso siguiente (Publish-StepState).
+    if (-not $stepMode) {
+        $progress = Get-PlanProgress -PlanFilePath $PlanFile -ControllerStatePath $controllerStatePath
+        $progressLevel = $progress.CurrentLevel
+        # D2 persistente: si la iteracion cerro por current_level, no se vuelve a publicar el nivel del checkpoint.
+        if ($decision.Mode -eq 'close' -and $decision.CompletedBy -eq 'current_level') { $progressLevel = $decision.TotalLevels }
+        Set-DriverStatusProgress -StatusPath $statusPath -TotalLevels $progress.TotalLevels -CurrentLevel $progressLevel -LevelTaskCounts $progress.LevelTaskCounts | Out-Null
+        Publish-DriverTasks
+    }
     # Ola 2b (P3): punto entre sesiones al final de la iteracion (pausa pedida, detener).
     $between = Invoke-DriverBetweenPoint
     if ($between.Stop) { $finalStatus = $between.Stop.Status; $finalReason = $between.Stop.Reason; $finalCause = $between.Stop.Cause; break }
@@ -1617,10 +1805,11 @@ finally {
 
 if (-not $finalStatus) {
     $finalStatus = 'STOPPED_MAX_ITERATIONS'
-    $finalReason = "se alcanzaron las $sessionBudget sesiones ($budgetSource) sin recibir PLAN_STATUS: COMPLETE"
+    $finalReason = if ($stepMode) { "se alcanzaron las $sessionBudget sesiones ($budgetSource) sin que el paso externo terminara" }
+    else { "se alcanzaron las $sessionBudget sesiones ($budgetSource) sin recibir PLAN_STATUS: COMPLETE" }
 }
 
-Set-DriverStatusFinal -StatusPath $statusPath -GlobalStatus $finalStatus -Reason $finalReason -Cause $finalCause | Out-Null
+Set-DriverStatusFinal -StatusPath $statusPath -GlobalStatus $finalStatus -Reason $finalReason -Cause $finalCause -ResumeCommand $finalResumeCommand -Summary $finalSummary | Out-Null
 
 Write-Host ''
 Write-Host "=== Resultado final: $finalStatus ==="
@@ -1628,7 +1817,12 @@ if ($finalReason) {
     Write-Host "Motivo: $finalReason"
 }
 
-if ($finalStatus -eq 'DONE') {
+if ($stepMode) {
+    # Modo paso externo: el driver no gestiona ramas, asi que no imprime ninguna.
+    if ($finalSummary) { Write-Host "Resumen: $finalSummary" }
+    if ($finalResumeCommand) { Write-Host "Para seguir: $finalResumeCommand" }
+}
+elseif ($finalStatus -eq 'DONE') {
     Write-Host ''
     Write-Host '--- Rama lista para integrar ---'
     Write-Host 'El plan terminó sus niveles y el cierre: revisión final, ola de fixes, re-revisión, rulings y suite completa.'
@@ -1710,7 +1904,7 @@ finally {
         if (Test-DriverNotificationDue -Status $endStatus) {
             $summary = Get-DriverNotificationSummary -Status $endStatus -CostMode $notifyCostMode
             $dashboardUrl = if ($dashboard) { "http://localhost:$($dashboard.Port)/" } else { $null }
-            $notification = Send-DriverNotification -Status $endStatus.globalStatus -Reason $endStatus.reason -PlanFile $endStatus.planFile -Sessions $summary.Sessions -CostUsd $summary.CostUsd -Duration $summary.Duration -DashboardUrl $dashboardUrl -NotifyUrl $NotifyUrl -NoToast:$NoToast
+            $notification = Send-DriverNotification -Status $endStatus.globalStatus -Reason $endStatus.reason -PlanFile $endStatus.planFile -Sessions $summary.Sessions -CostUsd $summary.CostUsd -Duration $summary.Duration -DashboardUrl $dashboardUrl -NotifyUrl $NotifyUrl -ResumeCommand $summary.ResumeCommand -Summary $summary.Summary -NoToast:$NoToast
             try { Set-DriverStatusNotification -StatusPath $statusPath -Notification $notification | Out-Null } catch { Write-Warning "No se pudo registrar el aviso en el status: $($_.Exception.Message)" }
             Write-Host "Aviso final: toast $($notification.toast), webhook $($notification.webhook)."
         }
