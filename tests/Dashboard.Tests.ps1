@@ -832,6 +832,45 @@ Describe 'dashboard.html (1c): logica pura y estructura' {
         $r.d | Should Be 1500000
     }
 
+    It 'render git con repos dibuja una sección por repo' -Skip:$noNode {
+        $r = Invoke-DashboardPure @'
+(function () {
+  const one = {branch:'main', baseBranch:'main', ahead:0, commits:[], diffstat:{files:0, insertions:0, deletions:0}, clean:true, error:null};
+  const multi = { repos: [
+    { path:'C:/a b/api', name:'api', branch:'feat/x', summary:Object.assign({}, one, {branch:'feat/x', ahead:2}), error:null },
+    { path:'C:/web', name:'web', branch:null, summary:{error:'sin rama base'}, error:'fallo rev-parse' } ] };
+  return { multi: gitSections(multi), solo: gitSections(one), nulo: gitSections(undefined) };
+})()
+'@
+        @($r.multi).Count | Should Be 2
+        $r.multi[0].title | Should Be 'api'
+        $r.multi[0].view.branchText | Should Be 'feat/x (base main)'
+        $r.multi[0].view.aheadText | Should Be '2 commits por delante'
+        $r.multi[1].title | Should Be 'web'
+        $r.multi[1].view.error | Should Be 'fallo rev-parse'
+        @($r.solo).Count | Should Be 1
+        $r.solo[0].title | Should BeNullOrEmpty
+        $r.solo[0].view.branchText | Should Be 'main (base main)'
+        @($r.nulo).Count | Should Be 0
+    }
+
+    It 'etiqueta de AWAITING_HUMAN es "Espera una decisión"' -Skip:$noNode {
+        $r = Invoke-DashboardPure @'
+(function () {
+  const st = { globalStatus:'AWAITING_HUMAN', reason:'decide', resumeCommand:'claude --resume abc', history:[] };
+  return { label: statusLabel('AWAITING_HUMAN'), otro: statusLabel('DONE'), fin: isFinalStatus('AWAITING_HUMAN'),
+           panel: finalPanelInfo(st), sin: finalPanelInfo({globalStatus:'AWAITING_HUMAN', history:[]}) };
+})()
+'@
+        $r.label | Should Be 'Espera una decisión'
+        $r.otro | Should Be 'DONE'
+        $r.fin | Should Be $true
+        $r.panel.visible | Should Be $true
+        $r.panel.resumeCommand | Should Be 'claude --resume abc'
+        $r.panel.action | Should Match 'decisión'
+        $r.sin.resumeCommand | Should BeNullOrEmpty
+    }
+
     It '2a I8: gitView con bloque, con error y sin bloque' -Skip:$noNode {
         $r = Invoke-DashboardPure @'
 (function () {

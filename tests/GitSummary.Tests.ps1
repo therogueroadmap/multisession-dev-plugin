@@ -176,3 +176,36 @@ Describe 'GitSummary' {
         @((Get-GitSummary -RepoRoot $repo -BaseBranch master -MaxCommits 3).commits).Count | Should Be 3
     }
 }
+
+Describe 'Get-GitSummaryMulti' {
+    It 'resume dos repos en ramas distintas' {
+        $api = New-TempRepo -Branches @('main')
+        $parent = Join-Path $TestDrive 'a b'
+        New-Item -ItemType Directory -Path $parent -Force | Out-Null
+        $apiSp = Join-Path $parent 'api'
+        Move-Item -LiteralPath $api -Destination $apiSp
+        git -C $apiSp checkout -q -b feat/x | Out-Null
+        $web = New-TempRepo -Branches @('main')
+        $web2 = Join-Path $TestDrive 'web'
+        Move-Item -LiteralPath $web -Destination $web2
+
+        $m = Get-GitSummaryMulti -RepoRoots @($apiSp, $web2)
+        $m.repos.Count | Should Be 2
+        $m.repos[0].name | Should Be 'api'
+        $m.repos[0].branch | Should Be 'feat/x'
+        $m.repos[0].summary.baseBranch | Should Be 'main'
+        $m.repos[1].name | Should Be 'web'
+        $m.repos[1].branch | Should Be 'main'
+        $m.repos[1].error | Should BeNullOrEmpty
+    }
+
+    It 'un repo que no existe queda con error y no rompe el resto' {
+        $ok = New-TempRepo -Branches @('main')
+        $m = Get-GitSummaryMulti -RepoRoots @($ok, (Join-Path $TestDrive 'no-existe'))
+        $m.repos.Count | Should Be 2
+        $m.repos[0].branch | Should Be 'main'
+        $m.repos[1].name | Should Be 'no-existe'
+        $m.repos[1].branch | Should BeNullOrEmpty
+        $m.repos[1].error | Should Not BeNullOrEmpty
+    }
+}
