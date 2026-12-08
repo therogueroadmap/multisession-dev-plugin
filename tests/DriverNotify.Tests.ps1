@@ -64,6 +64,31 @@ Describe 'DriverNotify' {
         Test-DriverNotificationDue -Status $err | Should Be $true
     }
 
+    It 'el aviso de AWAITING_HUMAN dice que espera una decisión y trae el comando' {
+        $n = Format-DriverNotification -Status 'AWAITING_HUMAN' -Reason 'cp3' -PlanFile 'plan.md' -Sessions 2 -ResumeCommand '/fad-next-ticket --ticket K --resume'
+        $n.Title | Should Match 'Espera una decisión'
+        $n.Title | Should Not Match 'fall'
+        $n.Body | Should Match 'cp3'
+        $n.Body | Should Match ([regex]::Escape('Para seguir: /fad-next-ticket --ticket K --resume'))
+        $n.AsciiTitle | Should Not Match '[^\x20-\x7E]'
+    }
+
+    It 'el aviso de DONE incluye el summary' {
+        $n = Format-DriverNotification -Status 'DONE' -Reason $null -PlanFile 'plan.md' -Sessions 1 -Summary 'PR https://x/1'
+        $n.Body | Should Match ([regex]::Escape('PR https://x/1'))
+    }
+
+    It 'Get-DriverNotificationSummary expone resumeCommand y summary del status' {
+        $status = [pscustomobject]@{ globalStatus = 'AWAITING_HUMAN'; resumeCommand = '/fad-next-ticket --ticket K --resume'; summary = 'PR https://x/1'; history = @() }
+        $s = Get-DriverNotificationSummary -Status $status
+        $s.ResumeCommand | Should Be '/fad-next-ticket --ticket K --resume'
+        $s.Summary | Should Be 'PR https://x/1'
+        $n = Format-DriverNotification -Status 'AWAITING_HUMAN' -Reason 'cp3' -ResumeCommand $s.ResumeCommand -Summary $s.Summary
+        $n.Body | Should Match ([regex]::Escape('/fad-next-ticket --ticket K --resume'))
+        $plain = Get-DriverNotificationSummary -Status ([pscustomobject]@{ history = @() })
+        $plain.ResumeCommand | Should BeNullOrEmpty
+    }
+
     It 'Get-DriverNotificationSummary cuenta sesiones con attempt 0 o sin attempt de esta corrida y suma el coste' {
         $history = @(
             [pscustomobject]@{ iter = 1; attempt = 0; telemetry = [pscustomobject]@{ costUsd = 7.0 }; timestamp = '2026-10-26T09:00:00.0000000-04:00' },

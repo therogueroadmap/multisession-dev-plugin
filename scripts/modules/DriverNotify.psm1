@@ -43,7 +43,9 @@ function Format-DriverNotification {
         [int]$Sessions = 0,
         [Nullable[double]]$CostUsd,
         [Nullable[timespan]]$Duration,
-        [AllowNull()][AllowEmptyString()][string]$DashboardUrl
+        [AllowNull()][AllowEmptyString()][string]$DashboardUrl,
+        [AllowNull()][AllowEmptyString()][string]$ResumeCommand = $null,
+        [AllowNull()][AllowEmptyString()][string]$Summary = $null
     )
 
     $leaf = ''
@@ -52,6 +54,7 @@ function Format-DriverNotification {
     }
     if ([string]::IsNullOrEmpty($leaf)) { $leaf = 'sin-plan' }
     $title = "Driver ${Status}: $leaf"
+    if ($Status -eq 'AWAITING_HUMAN') { $title = "Espera una decisión: $leaf" }
 
     $lines = New-Object System.Collections.Generic.List[string]
     if (-not [string]::IsNullOrEmpty($Reason)) {
@@ -59,6 +62,8 @@ function Format-DriverNotification {
         if ($text.Length -gt 200) { $text = $text.Substring(0, 200) }
         $lines.Add($text)
     }
+    if ($Status -eq 'DONE' -and -not [string]::IsNullOrEmpty($Summary)) { $lines.Add($Summary) }
+    if ($Status -eq 'AWAITING_HUMAN' -and -not [string]::IsNullOrEmpty($ResumeCommand)) { $lines.Add("Para seguir: $ResumeCommand") }
 
     $summary = "$Sessions sesiones"
     if ($null -ne $CostUsd) {
@@ -85,13 +90,14 @@ function Format-DriverNotification {
         if ([int]$ch -ge 0x20 -and [int]$ch -le 0x7E) { [void]$ascii.Append($ch) } else { [void]$ascii.Append('?') }
     }
 
-    $priority = if ($Status -in @('BLOCKED', 'FAILED', 'STOPPED_MAX_ITERATIONS', 'AWAITING')) { 'high' } else { 'default' }
+    $priority = if ($Status -in @('BLOCKED', 'FAILED', 'STOPPED_MAX_ITERATIONS', 'AWAITING', 'AWAITING_HUMAN')) { 'high' } else { 'default' }
     $tags = switch ($Status) {
         'DONE'                   { 'white_check_mark' }
         'BLOCKED'                { 'warning' }
         'FAILED'                 { 'x' }
         'STOPPED_MAX_ITERATIONS' { 'hourglass' }
         'AWAITING'               { 'raising_hand' }
+        'AWAITING_HUMAN'         { 'raising_hand' }
         default                  { 'information_source' }
     }
 
@@ -236,10 +242,17 @@ function Get-DriverNotificationSummary {
     $duration = $null
     if ($null -ne $started) { $duration = $Now - $started }
 
+    $resumeCommand = $null
+    if ($Status.PSObject.Properties['resumeCommand']) { $resumeCommand = $Status.resumeCommand }
+    $summaryText = $null
+    if ($Status.PSObject.Properties['summary']) { $summaryText = $Status.summary }
+
     return [pscustomobject]@{
-        Sessions = $sessions
-        CostUsd  = $cost
-        Duration = $duration
+        Sessions      = $sessions
+        CostUsd       = $cost
+        Duration      = $duration
+        ResumeCommand = $resumeCommand
+        Summary       = $summaryText
     }
 }
 
@@ -341,6 +354,8 @@ function Send-DriverNotification {
         [Nullable[timespan]]$Duration,
         [AllowNull()][AllowEmptyString()][string]$DashboardUrl,
         [AllowNull()][AllowEmptyString()][string]$NotifyUrl,
+        [AllowNull()][AllowEmptyString()][string]$ResumeCommand = $null,
+        [AllowNull()][AllowEmptyString()][string]$Summary = $null,
         [switch]$NoToast,
         [int]$ToastTimeoutSeconds = 15,
         [int]$WebhookTimeoutSeconds = 10
@@ -355,7 +370,7 @@ function Send-DriverNotification {
 
     try {
         $fmt = Format-DriverNotification -Status $Status -Reason $Reason -PlanFile $PlanFile -Sessions $Sessions `
-            -CostUsd $CostUsd -Duration $Duration -DashboardUrl $DashboardUrl
+            -CostUsd $CostUsd -Duration $Duration -DashboardUrl $DashboardUrl -ResumeCommand $ResumeCommand -Summary $Summary
 
         if (-not $NoToast) {
             $toast = 'fallo'

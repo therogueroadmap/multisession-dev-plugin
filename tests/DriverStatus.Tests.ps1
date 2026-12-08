@@ -81,6 +81,33 @@ Describe 'DriverStatus lifecycle' {
         ($null -eq $raw.reason) | Should Be $true
     }
 
+    It 'Set-DriverStatusFinal acepta AWAITING_HUMAN y guarda resumeCommand' {
+        $path = Join-Path $TestDrive 'status-awaiting-human.json'
+        New-DriverStatus -StatusPath $path -ProjectPath 'C:\proyecto' -PlanFile 'plan.md' | Out-Null
+        Set-DriverStatusFinal -StatusPath $path -GlobalStatus AWAITING_HUMAN -Reason 'cp3' -Cause 'espera_humana' -ResumeCommand '/fad-next-ticket --ticket K --resume' | Out-Null
+        $s = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        $s.globalStatus | Should Be 'AWAITING_HUMAN'
+        $s.cause | Should Be 'espera_humana'
+        $s.resumeCommand | Should Be '/fad-next-ticket --ticket K --resume'
+    }
+
+    It 'Set-DriverStatusFinal sin ResumeCommand ni Summary no crea las claves' {
+        $path = Join-Path $TestDrive 'status-no-resume.json'
+        New-DriverStatus -StatusPath $path -ProjectPath 'C:\proyecto' -PlanFile 'plan.md' | Out-Null
+        Set-DriverStatusFinal -StatusPath $path -GlobalStatus 'BLOCKED' -Reason 'x' | Out-Null
+        $s = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        ($s.PSObject.Properties['resumeCommand']) | Should BeNullOrEmpty
+        ($s.PSObject.Properties['summary']) | Should BeNullOrEmpty
+    }
+
+    It 'Set-DriverStatusFinal DONE con Summary lo guarda' {
+        $path = Join-Path $TestDrive 'status-done-summary.json'
+        New-DriverStatus -StatusPath $path -ProjectPath 'C:\proyecto' -PlanFile 'plan.md' | Out-Null
+        Set-DriverStatusFinal -StatusPath $path -GlobalStatus DONE -Reason $null -Summary 'PR https://x/1' | Out-Null
+        $s = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        $s.summary | Should Be 'PR https://x/1'
+    }
+
     It 'Set-DriverStatusProgress actualiza nivel actual y total' {
         $path = Join-Path $TestDrive 'status-progress.json'
         New-DriverStatus -StatusPath $path -ProjectPath 'C:\proyecto' -PlanFile 'plan.md' | Out-Null

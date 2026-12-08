@@ -307,7 +307,7 @@ function Set-DriverStatusFinal {
         [Parameter(Mandatory = $true)]
         [string]$StatusPath,
         [Parameter(Mandatory = $true)]
-        [ValidateSet('DONE', 'BLOCKED', 'FAILED', 'STOPPED', 'STOPPED_MAX_ITERATIONS')]
+        [ValidateSet('DONE', 'BLOCKED', 'FAILED', 'STOPPED', 'STOPPED_MAX_ITERATIONS', 'AWAITING_HUMAN')]
         [string]$GlobalStatus,
         # Sin tipo: [string] convertiria $null en '' y el JSON quedaria con
         # "reason": "" en vez de null (inconsistente con planStatusReason).
@@ -316,7 +316,13 @@ function Set-DriverStatusFinal {
         # Causa raiz opcional (p.ej. 'dashboard', 'pausa_vencida'); sin tipo por la
         # misma razon que Reason. Sin Cause no se crea ni se toca la clave cause.
         [AllowNull()]
-        $Cause = $null
+        $Cause = $null,
+        # Comando para retomar tras una espera humana (AWAITING_HUMAN); sin el no se crea la clave.
+        [AllowNull()]
+        $ResumeCommand = $null,
+        # Resumen opcional de un cierre DONE; sin el no se crea la clave.
+        [AllowNull()]
+        $Summary = $null
     )
 
     if ([string]::IsNullOrEmpty([string]$Reason)) { $Reason = $null } else { $Reason = [string]$Reason }
@@ -333,6 +339,11 @@ function Set-DriverStatusFinal {
         else {
             $status | Add-Member -NotePropertyName cause -NotePropertyValue ([string]$Cause) -Force
         }
+    }
+    foreach ($extra in @(@('resumeCommand', $ResumeCommand), @('summary', $Summary))) {
+        if ([string]::IsNullOrEmpty([string]$extra[1])) { continue }
+        if ($status.PSObject.Properties[$extra[0]]) { $status.($extra[0]) = [string]$extra[1] }
+        else { $status | Add-Member -NotePropertyName $extra[0] -NotePropertyValue ([string]$extra[1]) -Force }
     }
     # PAUSED y AWAITING solo existen mientras dura ese estado: el final los borra.
     foreach ($live in 'paused', 'awaiting') {
