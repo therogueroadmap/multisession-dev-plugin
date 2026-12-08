@@ -86,7 +86,8 @@ function Get-DriverMcpPlan {
     param(
         [AllowNull()][AllowEmptyCollection()][string[]]$AllowMcp,
         [Parameter(Mandatory = $true)][bool]$ProfileMode,
-        [Parameter(Mandatory = $true)][scriptblock]$GetInventory
+        [Parameter(Mandatory = $true)][scriptblock]$GetInventory,
+        [string[]]$ProfileAllowsMcp = @()
     )
 
     $list = [System.Collections.Generic.List[string]]::new()
@@ -104,7 +105,16 @@ function Get-DriverMcpPlan {
         return New-McpPlan -Ok $true -CliArgs @('--strict-mcp-config') -Status (New-McpStatus -Mode 'none')
     }
     if ($ProfileMode) {
-        return New-McpPlan -Ok $false -Cause 'mcp_requiere_unsafe' -Reason 'el perfil plan no permite herramientas MCP: -AllowMcp requiere -UnsafeSkipPermissions'
+        $profileMcp = @($ProfileAllowsMcp | Where-Object { $_ })
+        if ($profileMcp.Count -eq 0 -or $allowed -ccontains '*') {
+            return New-McpPlan -Ok $false -Cause 'mcp_requiere_unsafe' -Reason 'el perfil plan no permite herramientas MCP: -AllowMcp requiere -UnsafeSkipPermissions'
+        }
+        # Los nombres pedidos y los del perfil se comparan por su prefijo de herramienta.
+        $permitted = @($profileMcp | ForEach-Object { ConvertTo-McpToolPrefix -Name $_ })
+        $missing = @($allowed | Where-Object { $permitted -cnotcontains (ConvertTo-McpToolPrefix -Name $_) })
+        if ($missing.Count -gt 0) {
+            return New-McpPlan -Ok $false -Cause 'mcp_no_permitido_por_perfil' -Reason ("el perfil no permite el MCP: {0}" -f ($missing -join ', '))
+        }
     }
     if ($allowed -ccontains '*') {
         if ($allowed.Count -gt 1) {
