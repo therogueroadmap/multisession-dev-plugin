@@ -89,6 +89,24 @@ Describe 'Invoke-ExternalStep' {
     }
 }
 
+Describe 'Invoke-ExternalStep: codificacion UTF-8' {
+    It 'los caracteres no ASCII de la salida llegan intactos' {
+        $mid = [string][char]0x00B7; $ene = [string][char]0x00F1
+        $json = '{"action":"done","reason":"Dise' + $ene + 'o ' + $mid + ' listo","summary":"a' + $ene + 'o"}'
+        $body = '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); Write-Output ' + "'" + $json + "'"
+        $cmd = New-FakeStep -Body $body
+        $s = Invoke-ExternalStep -Command $cmd -WorkingDirectory $TestDrive
+        $s.Action | Should Be 'done'
+        $s.Reason | Should Be ('Dise' + $ene + 'o ' + $mid + ' listo')
+        $s.Summary | Should Be ('a' + $ene + 'o')
+    }
+    It 'fija PYTHONIOENCODING y PYTHONUTF8 en el entorno del paso' {
+        $cmd = New-FakeStep -Body 'Write-Output ("{`"action`":`"done`",`"reason`":`"" + $env:PYTHONIOENCODING + "/" + $env:PYTHONUTF8 + "`"}")'
+        $s = Invoke-ExternalStep -Command $cmd -WorkingDirectory $TestDrive
+        $s.Reason | Should Be 'utf-8/1'
+    }
+}
+
 Describe 'Resolve-ExternalStepOutcome' {
     It 'launch con fingerprint nuevo sigue' {
         $o = Resolve-ExternalStepOutcome -Before (New-Step -Fingerprint 'f1') -After (New-Step -Fingerprint 'f2') -NoProgressStreak 0 -NoProgressRetries 1
@@ -118,6 +136,11 @@ Describe 'Resolve-ExternalStepOutcome' {
         $o = Resolve-ExternalStepOutcome -Before (New-Step -Fingerprint 'f1') -After (New-Step -Action 'await' -Reason 'cp3' -ResumeCommand '/fad-next-ticket --ticket K --resume') -NoProgressStreak 0 -NoProgressRetries 1
         $o.GlobalStatus | Should Be 'AWAITING_HUMAN'
         $o.Cause | Should Be 'espera_humana'
+        $o.ResumeCommand | Should Be '/fad-next-ticket --ticket K --resume'
+    }
+    It 'failed conserva el resume_command del paso' {
+        $o = Resolve-ExternalStepOutcome -Before (New-Step -Fingerprint 'f1') -After (New-Step -Action 'failed' -Reason 'boom' -ResumeCommand '/fad-next-ticket --ticket K --resume') -NoProgressStreak 0 -NoProgressRetries 1
+        $o.GlobalStatus | Should Be 'FAILED'
         $o.ResumeCommand | Should Be '/fad-next-ticket --ticket K --resume'
     }
     It 'failed cierra FAILED con el motivo del paso' {

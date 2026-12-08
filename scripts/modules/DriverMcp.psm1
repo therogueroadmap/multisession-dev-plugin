@@ -80,8 +80,8 @@ function Invoke-McpInventory {
     }
 }
 
-# Decide los argumentos de MCP de las sesiones. GetInventory se invoca solo con una lista real en
-# Unsafe y debe devolver { ok; text; error } (Invoke-McpInventory en el driver).
+# Decide los argumentos de MCP de las sesiones. GetInventory se invoca con una lista real en Unsafe y
+# tambien en modo perfil con MCP permitido; debe devolver { ok; text; error } (Invoke-McpInventory en el driver).
 function Get-DriverMcpPlan {
     param(
         [AllowNull()][AllowEmptyCollection()][string[]]$AllowMcp,

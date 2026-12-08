@@ -173,18 +173,19 @@ function Get-GitSummary {
 # rama base. Nunca lanza: el fallo de un repo queda en su error y el resto sigue.
 function Get-GitSummaryMulti {
     param(
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$RepoRoots,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][AllowEmptyString()][string[]]$RepoRoots,
         [string]$GitPath = 'git',
         [int]$TimeoutSeconds = 15
     )
 
     $repos = @(
         foreach ($root in $RepoRoots) {
-            $name = Split-Path -Leaf ($root.TrimEnd('\', '/'))
+            $name = ''
             $branch = $null
             $err = $null
             $summary = $null
             try {
+                $name = Split-Path -Leaf ($root.TrimEnd('\', '/'))
                 $base = $null
                 try { $base = Resolve-WorkspaceBaseBranch -RepoRoot $root } catch { $base = $null }
                 try {

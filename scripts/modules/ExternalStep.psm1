@@ -7,8 +7,8 @@
 # decide como sigue el driver comparando el paso antes y despues de una sesion.
 # Todo fallo se devuelve como Action 'failed' (nunca lanza).
 
-Import-Module (Join-Path $PSScriptRoot 'ProcessLauncher.psm1') -Force
-Import-Module (Join-Path $PSScriptRoot 'DriverInterrupt.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'ProcessLauncher.psm1')
+Import-Module (Join-Path $PSScriptRoot 'DriverInterrupt.psm1')
 
 function New-FailedStep {
     param([string]$Reason, [string]$Raw = '')
@@ -47,7 +47,8 @@ function Invoke-ExternalStep {
         $launch = $null
         try {
             $launch = Start-HeadlessProcess -FilePath 'pwsh' -ArgumentList @('-NoProfile', '-Command', $Command) `
-                -StdoutPath $outPath -StderrPath $errPath -WorkingDirectory $WorkingDirectory
+                -StdoutPath $outPath -StderrPath $errPath -WorkingDirectory $WorkingDirectory `
+                -Environment @{ PYTHONIOENCODING = 'utf-8'; PYTHONUTF8 = '1' }
         }
         catch {
             return (New-FailedStep -Reason "no se pudo lanzar el paso: $($_.Exception.Message)")
@@ -157,7 +158,8 @@ function Resolve-ExternalStepOutcome {
             return (New-Outcome -ShouldContinue $true)
         }
         default {
-            return (New-Outcome -ShouldContinue $false -GlobalStatus 'FAILED' -Reason "el paso falló: $($After.Reason)" -Cause 'paso_fallido')
+            return (New-Outcome -ShouldContinue $false -GlobalStatus 'FAILED' -Reason "el paso falló: $($After.Reason)" -Cause 'paso_fallido' `
+                    -ResumeCommand $After.ResumeCommand)
         }
     }
 }

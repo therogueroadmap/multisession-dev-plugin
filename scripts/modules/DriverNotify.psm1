@@ -45,12 +45,17 @@ function Format-DriverNotification {
         [Nullable[timespan]]$Duration,
         [AllowNull()][AllowEmptyString()][string]$DashboardUrl,
         [AllowNull()][AllowEmptyString()][string]$ResumeCommand = $null,
-        [AllowNull()][AllowEmptyString()][string]$Summary = $null
+        [AllowNull()][AllowEmptyString()][string]$Summary = $null,
+        # Hoja del titulo cuando no hay plan (modo paso): ultima etiqueta de progreso o carpeta del proyecto.
+        [AllowNull()][AllowEmptyString()][string]$TitleLeaf = $null
     )
 
     $leaf = ''
     if (-not [string]::IsNullOrWhiteSpace($PlanFile)) {
         $leaf = [IO.Path]::GetFileNameWithoutExtension($PlanFile)
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($TitleLeaf)) {
+        $leaf = $TitleLeaf.Trim()
     }
     if ([string]::IsNullOrEmpty($leaf)) { $leaf = 'sin-plan' }
     $title = "Driver ${Status}: $leaf"
@@ -63,7 +68,7 @@ function Format-DriverNotification {
         $lines.Add($text)
     }
     if ($Status -eq 'DONE' -and -not [string]::IsNullOrEmpty($Summary)) { $lines.Add($Summary) }
-    if ($Status -eq 'AWAITING_HUMAN' -and -not [string]::IsNullOrEmpty($ResumeCommand)) { $lines.Add("Para seguir: $ResumeCommand") }
+    if ($Status -in @('AWAITING_HUMAN', 'FAILED') -and -not [string]::IsNullOrEmpty($ResumeCommand)) { $lines.Add("Para seguir: $ResumeCommand") }
 
     $summary = "$Sessions sesiones"
     if ($null -ne $CostUsd) {
@@ -356,6 +361,7 @@ function Send-DriverNotification {
         [AllowNull()][AllowEmptyString()][string]$NotifyUrl,
         [AllowNull()][AllowEmptyString()][string]$ResumeCommand = $null,
         [AllowNull()][AllowEmptyString()][string]$Summary = $null,
+        [AllowNull()][AllowEmptyString()][string]$TitleLeaf = $null,
         [switch]$NoToast,
         [int]$ToastTimeoutSeconds = 15,
         [int]$WebhookTimeoutSeconds = 10
@@ -370,7 +376,7 @@ function Send-DriverNotification {
 
     try {
         $fmt = Format-DriverNotification -Status $Status -Reason $Reason -PlanFile $PlanFile -Sessions $Sessions `
-            -CostUsd $CostUsd -Duration $Duration -DashboardUrl $DashboardUrl -ResumeCommand $ResumeCommand -Summary $Summary
+            -CostUsd $CostUsd -Duration $Duration -DashboardUrl $DashboardUrl -ResumeCommand $ResumeCommand -Summary $Summary -TitleLeaf $TitleLeaf
 
         if (-not $NoToast) {
             $toast = 'fallo'

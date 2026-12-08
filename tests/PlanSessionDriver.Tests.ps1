@@ -58,6 +58,16 @@ Describe 'plan-session-driver (integracion de layout)' {
         ($commands -contains 'Invoke-ExternalStep') | Should Be $true
         ($commands -contains 'Resolve-ExternalStepOutcome') | Should Be $true
     }
+    It 'I2: el respaldo de presupuesto es 200 (fallback_paso) en modo paso y 30 (fallback) en modo planes' {
+        $script = Join-Path $moduleRoot 'scripts\plan-session-driver.ps1'
+        $tokens = $null; $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($script, [ref]$tokens, [ref]$errors)
+        $ifs = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.IfStatementAst] -and $n.Extent.Text -match "budgetSource = 'explicito'" }, $true))
+        $ifs.Count | Should BeGreaterThan 0
+        $chain = $ifs[-1]
+        $text = $chain.Extent.Text
+        $text | Should Match '(?s)elseif \(\$stepMode\) \{[^}]*\$sessionBudget = 200[^}]*\$budgetSource = ''fallback_paso''[^}]*\}\s*else \{[^}]*\$sessionBudget = 30[^}]*\$budgetSource = ''fallback'''
+    }
     It 'pasa -Environment a Start-HeadlessProcess' {
         $script = Join-Path $moduleRoot 'scripts\plan-session-driver.ps1'
         $tokens = $null; $errors = $null
@@ -3720,5 +3730,20 @@ Describe 'plan-session-driver (paso externo: punta a punta)' -Tag 'Slow' {
         @($run.Calls).Count | Should Be 2
         Get-StepFakeArg $run.Calls[1] '--settings' | Should Be $profileFile
         ((@($run.Calls[1].args)) -contains '--dangerously-skip-permissions') | Should Be $false
+    }
+
+    It 'un -ProfilePath invalido cierra FAILED perfil_invalido sin lanzar sesiones' {
+        $name = 'paso-perfil-invalido'
+        $root = Get-StepRoot $name
+        $profileFile = Join-Path $TestDrive 'perfil roto.json'
+        Set-Content -LiteralPath $profileFile -Value '{"defaultMode":"bypassPermissions","permissions":{"allow":["Read"],"deny":["Bash(gh *)"]}}' -Encoding utf8
+
+        $run = Invoke-FakeStepRun -Name $name -ClaudeSteps @((New-StepClaudeOk)) -StepResponses @(
+            (New-StepLaunch $root 'f1'), [ordered]@{ action = 'done'; reason = 'completed' }) -DriverArgs @('-ProfilePath', $profileFile)
+
+        $run.Status.globalStatus | Should Be 'FAILED'
+        $run.Status.cause | Should Be 'perfil_invalido'
+        $run.Status.reason | Should Match 'bypassPermissions'
+        @($run.Calls).Count | Should Be 0
     }
 }

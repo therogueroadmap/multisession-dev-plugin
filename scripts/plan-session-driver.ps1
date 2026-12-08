@@ -118,14 +118,18 @@ if ($stepMode -and -not [string]::IsNullOrWhiteSpace($PlanFile)) {
 if ($stepMode -and [string]::IsNullOrWhiteSpace($StepWorkDir)) {
     throw '-StepWorkDir es obligatorio con -StepCommand'
 }
+if ($stepMode) {
+    foreach ($ignored in @('WorkDir', 'UseCurrentBranch', 'BranchName')) {
+        if ($PSBoundParameters.ContainsKey($ignored)) {
+            Write-Warning "-$ignored se ignora en modo paso externo (-StepCommand): el driver no gestiona ramas ni repo."
+        }
+    }
+}
 
 $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $modulesDir = Join-Path $scriptRoot 'modules'
 $assetsDir = Join-Path (Split-Path -Parent $scriptRoot) 'assets'
 
-# ExternalStep va primero: importa ProcessLauncher y DriverInterrupt con -Force dentro de su
-# ambito, y eso las quitaria de este script si ya estuvieran cargadas; las importaciones de
-# abajo las vuelven a cargar aqui.
 Import-Module (Join-Path $modulesDir 'ExternalStep.psm1') -Force
 Import-Module (Join-Path $modulesDir 'StatusLine.psm1') -Force
 Import-Module (Join-Path $modulesDir 'LogReader.psm1') -Force
@@ -576,6 +580,11 @@ elseif ($PlanFile -and $null -ne $initialProgress.TotalLevels -and [int]$initial
     $sessionBudget = Get-SessionBudget -TotalLevels $initialProgress.TotalLevels -CompletedLevels $budgetCompleted -FinalReviewDone $budgetCloseDone -NoProgressRetries $NoProgressRetries
     $budgetSource = 'auto'
 }
+elseif ($stepMode) {
+    # Modo paso: no hay plan del que derivar el presupuesto; la racha sin avance y -MaxCostUsd acotan una corrida desbocada.
+    $sessionBudget = 200
+    $budgetSource = 'fallback_paso'
+}
 else {
     $sessionBudget = 30
     $budgetSource = 'fallback'
@@ -662,6 +671,7 @@ $finalResumeCommand = $null
 $finalSummary = $null
 $step = $null
 $nextStep = $null
+$script:lastStepLabel = ''
 # Un --add-dir por cada add_dirs del paso vigente; vacio en el modo de planes.
 $stepAddDirArgs = @()
 # Fase 2 (M9): sesiones seguidas sin avance del checkpoint, y si la rama de
@@ -775,7 +785,7 @@ function Publish-StepState {
             $total = $null; $done = $null; $label = $null
             if ($p.PSObject.Properties['total'] -and $null -ne $p.total) { $total = [int]$p.total }
             if ($p.PSObject.Properties['done'] -and $null -ne $p.done) { $done = [int]$p.done }
-            if ($p.PSObject.Properties['label'] -and $p.label) { $label = [string]$p.label }
+            if ($p.PSObject.Properties['label'] -and $p.label) { $label = [string]$p.label; $script:lastStepLabel = $label }
             Set-DriverStatusProgress -StatusPath $statusPath -TotalLevels $total -CurrentLevel $done | Out-Null
             if ($label) { Set-DriverStatusReason -StatusPath $statusPath -Reason $label | Out-Null }
         }
@@ -1293,6 +1303,7 @@ while (($iter - $iterBase) -lt $sessionBudget) {
     if ($capReason) {
         $ap = Invoke-DriverAwaitPoint -Origin tope_costo -Status STOPPED -Reason $capReason -Cause 'tope_costo' -Resumable $false -AnswerMode new -KillConfirmed $true
         if ($ap -eq 'final') { break }
+        $nextStep = $null
     }
 
     if ($stepMode) {
@@ -1677,6 +1688,7 @@ while (($iter - $iterBase) -lt $sessionBudget) {
         if ($capReason) {
             $ap = Invoke-DriverAwaitPoint -Origin tope_costo -Status STOPPED -Reason $capReason -Cause 'tope_costo' -Resumable $false -AnswerMode new -KillConfirmed $true
             if ($ap -eq 'final') { $stopLoop = $true; break }
+            $nextStep = $null
             break
         }
 
@@ -1914,7 +1926,10 @@ finally {
         if (Test-DriverNotificationDue -Status $endStatus) {
             $summary = Get-DriverNotificationSummary -Status $endStatus -CostMode $notifyCostMode
             $dashboardUrl = if ($dashboard) { "http://localhost:$($dashboard.Port)/" } else { $null }
-            $notification = Send-DriverNotification -Status $endStatus.globalStatus -Reason $endStatus.reason -PlanFile $endStatus.planFile -Sessions $summary.Sessions -CostUsd $summary.CostUsd -Duration $summary.Duration -DashboardUrl $dashboardUrl -NotifyUrl $NotifyUrl -ResumeCommand $summary.ResumeCommand -Summary $summary.Summary -NoToast:$NoToast
+            # Modo paso: sin plan, el titulo usa la ultima etiqueta de progreso o la carpeta del proyecto.
+            $titleLeaf = $null
+            if ($stepMode) { $titleLeaf = if ($script:lastStepLabel) { $script:lastStepLabel } else { Split-Path -Leaf $repoRoot.TrimEnd([char]92, [char]47) } }
+            $notification = Send-DriverNotification -Status $endStatus.globalStatus -Reason $endStatus.reason -PlanFile $endStatus.planFile -Sessions $summary.Sessions -CostUsd $summary.CostUsd -Duration $summary.Duration -DashboardUrl $dashboardUrl -NotifyUrl $NotifyUrl -ResumeCommand $summary.ResumeCommand -Summary $summary.Summary -TitleLeaf $titleLeaf -NoToast:$NoToast
             try { Set-DriverStatusNotification -StatusPath $statusPath -Notification $notification | Out-Null } catch { Write-Warning "No se pudo registrar el aviso en el status: $($_.Exception.Message)" }
             Write-Host "Aviso final: toast $($notification.toast), webhook $($notification.webhook)."
         }

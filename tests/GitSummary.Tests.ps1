@@ -208,4 +208,12 @@ Describe 'Get-GitSummaryMulti' {
         $m.repos[1].branch | Should BeNullOrEmpty
         $m.repos[1].error | Should Not BeNullOrEmpty
     }
+
+    It 'una ruta vacia no lanza y queda con error' {
+        $ok = New-TempRepo -Branches @('main')
+        { Get-GitSummaryMulti -RepoRoots @('', $ok) } | Should Not Throw
+        $m = Get-GitSummaryMulti -RepoRoots @('', $ok)
+        $m.repos.Count | Should Be 2
+        $m.repos[1].branch | Should Be 'main'
+    }
 }
