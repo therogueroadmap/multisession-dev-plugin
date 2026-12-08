@@ -64,6 +64,10 @@ Describe 'DriverNotify' {
         Test-DriverNotificationDue -Status $err | Should Be $true
     }
 
+    It 'Test-DriverNotificationDue: AWAITING_HUMAN avisa' {
+        Test-DriverNotificationDue -Status ([pscustomobject]@{ globalStatus = 'AWAITING_HUMAN'; history = @() }) | Should Be $true
+    }
+
     It 'el aviso de AWAITING_HUMAN dice que espera una decisión y trae el comando' {
         $n = Format-DriverNotification -Status 'AWAITING_HUMAN' -Reason 'cp3' -PlanFile 'plan.md' -Sessions 2 -ResumeCommand '/fad-next-ticket --ticket K --resume'
         $n.Title | Should Match 'Espera una decisión'

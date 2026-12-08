@@ -134,7 +134,7 @@ function Test-DriverNotificationDue {
 
     if ($null -eq $Status) { return $false }
     $gs = if ($Status.PSObject.Properties['globalStatus']) { [string]$Status.globalStatus } else { '' }
-    if ($gs -notin @('DONE', 'BLOCKED', 'FAILED', 'STOPPED', 'STOPPED_MAX_ITERATIONS')) { return $false }
+    if ($gs -notin @('DONE', 'BLOCKED', 'FAILED', 'STOPPED', 'STOPPED_MAX_ITERATIONS', 'AWAITING_HUMAN')) { return $false }
 
     if ($gs -eq 'STOPPED') {
         # DR-6: un STOPPED por Ctrl+C no avisa.
