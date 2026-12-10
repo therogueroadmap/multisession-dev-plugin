@@ -1699,6 +1699,21 @@ Describe 'plan-session-driver (Ola 1b-driver: punta a punta con claude falso)' -
         $p.Contains('__DRAFT__') | Should Be $false
     }
 
+    It 'el modo de planes ignora PLAN_DRIVER_STEP_REFRESH_SECONDS: corre igual y no emite avisos del paso' {
+        $name = 'e2e-plan-sin-refresco'
+        $steps = @((Get-StepNivelOk (Get-FakePlanPath $name)), (Get-StepCierreOk))
+        $prev = [Environment]::GetEnvironmentVariable('PLAN_DRIVER_STEP_REFRESH_SECONDS')
+        try {
+            [Environment]::SetEnvironmentVariable('PLAN_DRIVER_STEP_REFRESH_SECONDS', '1')
+            $run = Invoke-FakeDriverRun -Name $name -Steps $steps -DriverArgs @('-MaxIterations', '2')
+        }
+        finally { [Environment]::SetEnvironmentVariable('PLAN_DRIVER_STEP_REFRESH_SECONDS', $prev) }
+
+        $run.Status.globalStatus | Should Be 'DONE'
+        $run.Calls.Count | Should Be 2
+        $run.Output | Should Not Match 'avance del paso'
+    }
+
     It 'D1: transitorio, reintento con --resume y DONE, sin consumir el presupuesto' {
         $name = 'e2e-retry-done'
         $steps = @((Get-StepTransitorio), (Get-StepNivelOk (Get-FakePlanPath $name)), (Get-StepCierreOk))
@@ -3416,7 +3431,9 @@ Describe 'plan-session-driver (paso externo: punta a punta)' -Tag 'Slow' {
             [Parameter(Mandatory = $true)][object[]]$StepResponses,
             [string[]]$DriverArgs = @(),
             # Guion que se llama cada 250 ms mientras el driver vive, con el directorio de trabajo del driver.
-            [scriptblock]$WhileRunning
+            [scriptblock]$WhileRunning,
+            # Variables de entorno extra para el driver (p. ej. PLAN_DRIVER_STEP_REFRESH_SECONDS).
+            [hashtable]$ExtraEnv = @{}
         )
 
         if ((Get-Content -LiteralPath $stepDriverScript -Raw) -notmatch 'PLAN_DRIVER_CLAUDE_PATH') {
@@ -3447,7 +3464,7 @@ Describe 'plan-session-driver (paso externo: punta a punta)' -Tag 'Slow' {
             '-StepCommand', "pwsh -NoProfile -File `"$fakeStep`"", '-StepWorkDir', $workDir,
             '-LivenessPollSeconds', '1', '-LivenessTimeoutMinutes', '1', '-RetryBackoffSeconds', '0', '-NoToast') + $DriverArgs
 
-        $names = @('PLAN_DRIVER_CLAUDE_PATH', 'PLAN_DRIVER_NO_DASHBOARD', 'FAKE_CLAUDE_SCENARIO', 'FAKE_STEP_SCENARIO', 'FAKE_STEP_COUNTER', 'PLAN_DRIVER_AWAIT_WITHOUT_DASHBOARD')
+        $names = @('PLAN_DRIVER_CLAUDE_PATH', 'PLAN_DRIVER_NO_DASHBOARD', 'FAKE_CLAUDE_SCENARIO', 'FAKE_STEP_SCENARIO', 'FAKE_STEP_COUNTER', 'PLAN_DRIVER_AWAIT_WITHOUT_DASHBOARD', 'PLAN_DRIVER_STEP_REFRESH_SECONDS') + @($ExtraEnv.Keys | Where-Object { $_ -ne 'PLAN_DRIVER_STEP_REFRESH_SECONDS' })
         $saved = @{}
         foreach ($n in $names) { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
         $outFile = Join-Path $TestDrive "$Name-out.txt"
@@ -3459,6 +3476,8 @@ Describe 'plan-session-driver (paso externo: punta a punta)' -Tag 'Slow' {
             [Environment]::SetEnvironmentVariable('FAKE_STEP_SCENARIO', $stepScenario)
             [Environment]::SetEnvironmentVariable('FAKE_STEP_COUNTER', $stepCounter)
             [Environment]::SetEnvironmentVariable('PLAN_DRIVER_AWAIT_WITHOUT_DASHBOARD', $null)
+            [Environment]::SetEnvironmentVariable('PLAN_DRIVER_STEP_REFRESH_SECONDS', $null)
+            foreach ($k in $ExtraEnv.Keys) { [Environment]::SetEnvironmentVariable($k, [string]$ExtraEnv[$k]) }
 
             $launch = Start-HeadlessProcess -FilePath (Get-Process -Id $PID).Path -ArgumentList $argv -StdoutPath $outFile -StderrPath $errFile -WorkingDirectory $root
             # Hasta 4 sesiones (o una de 90 s) mas el margen del watchdog.
@@ -3692,6 +3711,46 @@ Describe 'plan-session-driver (paso externo: punta a punta)' -Tag 'Slow' {
         @($run.Status.history | Where-Object { $_.cause -eq 'colgada' }).Count | Should Be 0
     }
 
+    It 'durante la sesión el avance se refresca (reason y currentLevel) y el resultado final no cambia' {
+        $name = 'paso-refresco'
+        $root = Get-StepRoot $name
+        $s1 = New-StepClaudeOk
+        $s1.sleepSeconds = 8
+        $durante = New-StepLaunch $root 'f1'
+        $durante.progress = [ordered]@{ label = 'durante la sesion'; done = 2; total = 3 }
+        $seen = @{}
+        $watch = {
+            param($workDir)
+            if ($seen.ContainsKey('refrescado')) { return }
+            $sp = Join-Path $workDir '.driver-status.json'
+            if (-not (Test-Path -LiteralPath $sp)) { return }
+            $st = try { Get-DriverStatus -StatusPath $sp } catch { $null }
+            if ($st -and $st.reason -eq 'durante la sesion' -and $st.currentLevel -eq 2) { $seen['refrescado'] = $true }
+        }
+        # Consultas: previa (f1, done 1), durante la sesion (progress nuevo) y las siguientes devuelven done (sin progress, no publican).
+        $run = Invoke-FakeStepRun -Name $name -ClaudeSteps @($s1) -StepResponses @(
+            (New-StepLaunch $root 'f1'), $durante, [ordered]@{ action = 'done'; reason = 'completed' }) -WhileRunning $watch -ExtraEnv @{ PLAN_DRIVER_STEP_REFRESH_SECONDS = '2' }
+
+        $seen.ContainsKey('refrescado') | Should Be $true
+        $run.Status.globalStatus | Should Be 'DONE'
+        @($run.Calls).Count | Should Be 1
+        @($run.Status.history).Count | Should Be 1
+        @($run.Status.history | Where-Object { $_.cause -eq 'colgada' }).Count | Should Be 0
+    }
+
+    It 'un paso que durante la sesión no devuelve JSON no cambia el resultado ni cierra FAILED' {
+        $name = 'paso-refresco-basura'
+        $root = Get-StepRoot $name
+        $s1 = New-StepClaudeOk
+        $s1.sleepSeconds = 6
+        $run = Invoke-FakeStepRun -Name $name -ClaudeSteps @($s1) -StepResponses @(
+            (New-StepLaunch $root 'f1'), 'esto no es json', [ordered]@{ action = 'done'; reason = 'completed' }) -ExtraEnv @{ PLAN_DRIVER_STEP_REFRESH_SECONDS = '2' }
+
+        $run.Status.globalStatus | Should Be 'DONE'
+        @($run.Calls).Count | Should Be 1
+        @($run.Status.history).Count | Should Be 1
+    }
+
     It '-StepCommand y -PlanFile juntos abortan' {
         $root = Join-Path $TestDrive 'paso-excluyentes'
         New-Item -ItemType Directory -Path $root -Force | Out-Null
@@ -3745,5 +3804,71 @@ Describe 'plan-session-driver (paso externo: punta a punta)' -Tag 'Slow' {
         $run.Status.cause | Should Be 'perfil_invalido'
         $run.Status.reason | Should Match 'bypassPermissions'
         @($run.Calls).Count | Should Be 0
+    }
+}
+
+Describe 'plan-session-driver (refresco del avance durante la sesion: estructura)' {
+    $script = Join-Path $moduleRoot 'scripts\plan-session-driver.ps1'
+    $tokens = $null; $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($script, [ref]$tokens, [ref]$errors)
+
+    function Get-RefreshCall {
+        $calls = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Test-StepProgressRefreshDue' }, $true))
+        if ($calls.Count -ne 1) { throw "se esperaba 1 llamada a Test-StepProgressRefreshDue y hay $($calls.Count)" }
+        return $calls[0]
+    }
+    function Get-RefreshIf {
+        $n = (Get-RefreshCall).Parent
+        while ($n) {
+            if ($n -is [System.Management.Automation.Language.IfStatementAst]) { return $n }
+            $n = $n.Parent
+        }
+        throw 'la llamada al refresco no esta dentro de un if'
+    }
+
+    It 'el refresco esta dentro del bucle del vigilante' {
+        $n = (Get-RefreshCall).Parent
+        $loop = $null
+        while ($n) {
+            if ($n -is [System.Management.Automation.Language.WhileStatementAst] -and $n.Condition.Extent.Text -match 'HasExited') { $loop = $n; break }
+            $n = $n.Parent
+        }
+        $loop | Should Not BeNullOrEmpty
+    }
+
+    It 'la condicion del if que lo contiene incluye $stepMode' {
+        $if = Get-RefreshIf
+        $if.Clauses[0].Item1.Extent.Text | Should Match '\$stepMode'
+    }
+
+    It 'el bloque del refresco no reasigna step, sessionWatchPaths, lastFingerprint ni lastProgressAt' {
+        $body = (Get-RefreshIf).Clauses[0].Item2
+        $assigned = @($body.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true) |
+                ForEach-Object { $_.Left.Extent.Text.TrimStart('$') })
+        $assigned.Count | Should BeGreaterThan 0
+        foreach ($forbidden in @('step', 'sessionWatchPaths', 'lastFingerprint', 'lastProgressAt')) {
+            ($assigned -contains $forbidden) | Should Be $false
+        }
+    }
+
+    It 'la consulta del refresco pasa -TimeoutSeconds 15' {
+        $body = (Get-RefreshIf).Clauses[0].Item2
+        $calls = @($body.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Invoke-ExternalStep' }, $true))
+        $calls.Count | Should Be 1
+        $calls[0].Extent.Text | Should Match '-TimeoutSeconds\s+15\b'
+    }
+
+    It 'el refresco publica con Publish-StepProgress y no con Publish-StepState (sin bloque git)' {
+        $body = (Get-RefreshIf).Clauses[0].Item2
+        $names = @($body.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() })
+        ($names -contains 'Publish-StepProgress') | Should Be $true
+        ($names -contains 'Publish-StepState') | Should Be $false
+    }
+
+    It 'Publish-StepState llama a Publish-StepProgress' {
+        $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Publish-StepState' }, $true)
+        $fn | Should Not BeNullOrEmpty
+        $names = @($fn.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() })
+        ($names -contains 'Publish-StepProgress') | Should Be $true
     }
 }
