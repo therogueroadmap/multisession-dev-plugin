@@ -3787,6 +3787,87 @@ Describe 'plan-session-driver (paso externo: punta a punta)' -Tag 'Slow' {
         @($run.Status.history | Where-Object { $_.cause -eq 'colgada' }).Count | Should Be 0
     }
 
+    It 'durante la sesión el bloque git se publica con los add_dirs del refresco' {
+        $name = 'paso-refresco-git'
+        $root = Get-StepRoot $name
+        # No llamar $repo: Invoke-FakeStepRun lo reasigna y el vigilante lo veria por scope dinamico.
+        $apiPath = Join-Path $root 'api'
+        $s1 = New-StepClaudeOk
+        $s1.sleepSeconds = 8
+        $previa = New-StepLaunch $root 'f1'
+        $previa.add_dirs = @()
+        $durante = New-StepLaunch $root 'f1'
+        $durante.add_dirs = @($apiPath)
+        $durante.git_bases = [ordered]@{ $apiPath = 'rama-api' }
+        $seen = @{}
+        $watch = {
+            param($workDir)
+            if ($seen.ContainsKey('git')) { return }
+            $sp = Join-Path $workDir '.driver-status.json'
+            if (-not (Test-Path -LiteralPath $sp)) { return }
+            $st = try { Get-DriverStatus -StatusPath $sp } catch { $null }
+            if ($st -and $st.globalStatus -eq 'RUNNING' -and $st.git -and @($st.git.repos).Count -eq 1 -and @($st.git.repos)[0].path -eq $apiPath) { $seen['git'] = $true }
+        }
+        $run = Invoke-FakeStepRun -Name $name -ClaudeSteps @($s1) -StepResponses @(
+            $previa, $durante, [ordered]@{ action = 'done'; reason = 'completed' }) -WhileRunning $watch -ExtraEnv @{ PLAN_DRIVER_STEP_REFRESH_SECONDS = '2' }
+
+        $seen.ContainsKey('git') | Should Be $true
+        $run.Status.globalStatus | Should Be 'DONE'
+    }
+
+    It 'un refresco sin add_dirs no vacía el bloque git' {
+        $name = 'paso-refresco-git-sin-dirs'
+        $root = Get-StepRoot $name
+        $repo = Join-Path $root 'api'
+        $s1 = New-StepClaudeOk
+        $s1.sleepSeconds = 8
+        $previa = New-StepLaunch $root 'f1'
+        $previa.add_dirs = @($repo)
+        $durante = New-StepLaunch $root 'f1'
+        $durante.add_dirs = @()
+        $seen = @{ vacio = $false; n = 0 }
+        $counter = Join-Path $TestDrive "$name-paso.count"
+        $watch = {
+            param($workDir)
+            if (-not (Test-Path -LiteralPath $counter)) { return }
+            $c = try { [int](Get-Content -LiteralPath $counter -Raw).Trim() } catch { 0 }
+            if ($c -le 1) { return }
+            $sp = Join-Path $workDir '.driver-status.json'
+            if (-not (Test-Path -LiteralPath $sp)) { return }
+            $st = try { Get-DriverStatus -StatusPath $sp } catch { $null }
+            if ($st -and $st.globalStatus -eq 'RUNNING') {
+                $seen['n'] = $seen['n'] + 1
+                if (-not ($st.git -and @($st.git.repos).Count -eq 1)) { $seen['vacio'] = $true }
+            }
+        }
+        $run = Invoke-FakeStepRun -Name $name -ClaudeSteps @($s1) -StepResponses @(
+            $previa, $durante, [ordered]@{ action = 'done'; reason = 'completed' }) -WhileRunning $watch -ExtraEnv @{ PLAN_DRIVER_STEP_REFRESH_SECONDS = '2' }
+
+        $seen['n'] | Should BeGreaterThan 0
+        $seen['vacio'] | Should Be $false
+        $run.Status.globalStatus | Should Be 'DONE'
+        @($run.Status.git.repos).Count | Should Be 1
+        @($run.Status.git.repos)[0].path | Should Be $repo
+    }
+
+    It 'al terminar en modo paso con el step del lanzamiento sin add_dirs el bloque git conserva el último' {
+        $name = 'paso-refresco-git-final'
+        $root = Get-StepRoot $name
+        $repo = Join-Path $root 'api'
+        $s1 = New-StepClaudeOk
+        $s1.sleepSeconds = 8
+        $previa = New-StepLaunch $root 'f1'
+        $previa.add_dirs = @()
+        $durante = New-StepLaunch $root 'f1'
+        $durante.add_dirs = @($repo)
+        $run = Invoke-FakeStepRun -Name $name -ClaudeSteps @($s1) -StepResponses @(
+            $previa, $durante, [ordered]@{ action = 'done'; reason = 'completed' }) -ExtraEnv @{ PLAN_DRIVER_STEP_REFRESH_SECONDS = '2' }
+
+        $run.Status.globalStatus | Should Be 'DONE'
+        @($run.Status.git.repos).Count | Should Be 1
+        @($run.Status.git.repos)[0].path | Should Be $repo
+    }
+
     It '-StepCommand y -PlanFile juntos abortan' {
         $root = Join-Path $TestDrive 'paso-excluyentes'
         New-Item -ItemType Directory -Path $root -Force | Out-Null
@@ -3901,6 +3982,24 @@ Describe 'plan-session-driver (refresco del avance durante la sesion: estructura
         ($names -contains 'Publish-StepState') | Should Be $false
     }
 
+    It 'el refresco publica git solo via Publish-StepGit' {
+        $body = (Get-RefreshIf).Clauses[0].Item2
+        $names = @($body.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() })
+        ($names -contains 'Publish-StepGit') | Should Be $true
+        ($names -contains 'Get-StepGitSummary') | Should Be $false
+        ($names -contains 'Set-DriverStatusBlock') | Should Be $false
+    }
+
+    It 'Publish-StepState y Publish-DriverGit en modo paso usan Publish-StepGit' {
+        foreach ($name in @('Publish-StepState', 'Publish-DriverGit')) {
+            $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+            $fn | Should Not BeNullOrEmpty
+            $names = @($fn.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() })
+            ($names -contains 'Publish-StepGit') | Should Be $true
+            ($names -contains 'Get-StepGitSummary') | Should Be $false
+        }
+    }
+
     It 'Publish-StepState llama a Publish-StepProgress' {
         $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Publish-StepState' }, $true)
         $fn | Should Not BeNullOrEmpty
@@ -3917,7 +4016,7 @@ Describe 'plan-session-driver (paso externo: titulo, rama, costo y bases del pas
     $script = Join-Path $moduleRoot 'scripts\plan-session-driver.ps1'
     $tokens = $null; $errors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($script, [ref]$tokens, [ref]$errors)
-    foreach ($fn in @('Get-StepGitSummary', 'Publish-StepProgress', 'Publish-StepState')) {
+    foreach ($fn in @('Get-StepGitSummary', 'Publish-StepGit', 'Publish-StepProgress', 'Publish-StepState')) {
         $def = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fn }, $true)
         . ([scriptblock]::Create($def.Extent.Text))
     }
