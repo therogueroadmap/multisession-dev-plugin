@@ -519,7 +519,7 @@ function Set-DriverStatusNotification {
     return $status
 }
 
-# Escribe un bloque entero del status (limits, params, phase, git, control, tasks, permissions o mcp). Si la clave ya
+# Escribe un bloque entero del status (limits, params, phase, git, control, tasks, permissions, mcp o step). Si la clave ya
 # existe se reemplaza completa, sin mezclar campos; en un status de un driver viejo
 # se agrega. No toca globalStatus, reason ni los otros bloques. Una sola escritura:
 # puede lanzar si Write-DriverStatusFile agota sus intentos (el driver la envuelve en try).
@@ -528,7 +528,7 @@ function Set-DriverStatusBlock {
         [Parameter(Mandatory = $true)]
         [string]$StatusPath,
         [Parameter(Mandatory = $true)]
-        [ValidateSet('limits', 'params', 'phase', 'git', 'control', 'tasks', 'permissions', 'mcp')]
+        [ValidateSet('limits', 'params', 'phase', 'git', 'control', 'tasks', 'permissions', 'mcp', 'step')]
         [string]$Name,
         # Sin tipo: objeto u ordered del bloque completo.
         [Parameter(Mandatory = $true)]
