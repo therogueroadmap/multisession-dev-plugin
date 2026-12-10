@@ -787,6 +787,52 @@ Describe 'dashboard.html (1c): logica pura y estructura' {
         $r.noDivisible.text | Should Be '3 / 7 (auto)'
     }
 
+    It 'sessionsView con fallback_paso indica que no hay tope por plan' -Skip:$noNode {
+        $r = Invoke-DashboardPure @'
+(function () {
+  const h = [{iter:1}];
+  return {
+    paso: sessionsView({history:h, limits:{sessionBudget:200, budgetSource:'fallback_paso', iterBase:0}}),
+    auto: sessionsView({history:h, limits:{sessionBudget:8, budgetSource:'auto', iterBase:0}})
+  };
+})()
+'@
+        $r.paso.text | Should Be ('1 ' + [char]0x00B7 + ' sin tope por plan (m' + [char]0x00E1 + 'x. 200)')
+        $r.auto.text | Should Be '1 / 8 (auto)'
+    }
+
+    It 'headerView usa planFile, luego step.title, luego el texto por defecto' -Skip:$noNode {
+        $r = Invoke-DashboardPure @'
+({
+  a: headerView({planFile:'p.md', step:{title:'T'}, workBranch:'b'}),
+  b: headerView({step:{title:'T'}}),
+  c: headerView({})
+})
+'@
+        $r.a.plan | Should Be 'p.md'
+        $r.a.branch | Should Be 'b'
+        $r.b.plan | Should Be 'T'
+        $r.b.branch | Should Be 'rama sin dato'
+        $r.c.plan | Should Be '(plan no detectado)'
+        $r.c.branch | Should Be 'rama sin dato'
+    }
+
+    It 'stepCostView muestra el costo del paso solo sin costo por sesion' -Skip:$noNode {
+        $r = Invoke-DashboardPure @'
+({
+  paso: stepCostView({history:[], step:{costUsd:3.5}}),
+  conSesion: stepCostView({history:[{iter:1, telemetry:{costUsd:1}}], step:{costUsd:3.5}}),
+  sinStep: stepCostView({history:[]}),
+  noNumero: stepCostView({history:[], step:{costUsd:'x'}})
+})
+'@
+        $r.paso.text | Should Be '$3.50'
+        $r.paso.sub | Should Be 'costo de tramos (FAD)'
+        $r.conSesion | Should BeNullOrEmpty
+        $r.sinStep | Should BeNullOrEmpty
+        $r.noNumero | Should BeNullOrEmpty
+    }
+
     It '2a I6: retriesView cuenta reintentos de esta corrida' -Skip:$noNode {
         $r = Invoke-DashboardPure @'
 (function () {
