@@ -1521,9 +1521,13 @@ while (($iter - $iterBase) -lt $sessionBudget) {
     $dashboardStop = $false
     # Refresco del avance durante la sesion (solo paso externo): el paso previo ya publico, asi que la
     # cuenta parte de ahora. PLAN_DRIVER_STEP_REFRESH_SECONDS es un gancho de pruebas (entero > 0).
-    $lastStepRefreshAt = Get-Date
+    $lastStepRefreshAt = $null
     $stepRefreshSeconds = 60
-    if ($env:PLAN_DRIVER_STEP_REFRESH_SECONDS -match '^\d+$' -and [int]$env:PLAN_DRIVER_STEP_REFRESH_SECONDS -gt 0) { $stepRefreshSeconds = [int]$env:PLAN_DRIVER_STEP_REFRESH_SECONDS }
+    if ($stepMode) {
+        $lastStepRefreshAt = Get-Date
+        $parsedRefresh = 0
+        if ([int]::TryParse([string]$env:PLAN_DRIVER_STEP_REFRESH_SECONDS, [ref]$parsedRefresh) -and $parsedRefresh -gt 0) { $stepRefreshSeconds = $parsedRefresh }
+    }
 
     while (-not $proc.HasExited) {
         # Ola 2b (DO-5): ticks de 1 s para leer el control; el heartbeat y la huella siguen la cadencia de LivenessPollSeconds.
@@ -1542,6 +1546,10 @@ while (($iter - $iterBase) -lt $sessionBudget) {
         # El heartbeat se escribe en cada vuelta, cambie o no la huella: es una sola
         # escritura atomica con el latido del driver y el ultimo progreso observado.
         try { Set-DriverStatusHeartbeat -StatusPath $statusPath -LastProgressAt $lastProgressAt | Out-Null } catch { Write-Warning "No se pudo actualizar la senal de vida: $($_.Exception.Message)" }
+        if (((Get-Date) - $lastProgressAt).TotalMinutes -ge $attemptLivenessMinutes) {
+            $hung = $true
+            break
+        }
         # El refresco solo publica avance: no decide ni reasigna $step, la huella ni el progreso del watchdog.
         # Un fallo o timeout (15 s) del paso se ignora; la accion que devuelva no se mira.
         if ($stepMode -and (Test-StepProgressRefreshDue -Now (Get-Date) -LastRefreshAt $lastStepRefreshAt -IntervalSeconds $stepRefreshSeconds)) {
@@ -1552,10 +1560,6 @@ while (($iter - $iterBase) -lt $sessionBudget) {
             }
             catch [System.Management.Automation.PipelineStoppedException] { throw }
             catch { Write-Warning "No se pudo refrescar el avance del paso: $($_.Exception.Message)" }
-        }
-        if (((Get-Date) - $lastProgressAt).TotalMinutes -ge $attemptLivenessMinutes) {
-            $hung = $true
-            break
         }
     }
 

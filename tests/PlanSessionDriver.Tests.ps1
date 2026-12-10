@@ -3738,17 +3738,52 @@ Describe 'plan-session-driver (paso externo: punta a punta)' -Tag 'Slow' {
         @($run.Status.history | Where-Object { $_.cause -eq 'colgada' }).Count | Should Be 0
     }
 
-    It 'un paso que durante la sesión no devuelve JSON no cambia el resultado ni cierra FAILED' {
+    It 'un paso que durante la sesión no devuelve JSON no cambia el resultado ni cierra FAILED y el dashboard conserva el avance' {
         $name = 'paso-refresco-basura'
         $root = Get-StepRoot $name
         $s1 = New-StepClaudeOk
-        $s1.sleepSeconds = 6
+        $s1.sleepSeconds = 8
+        $seen = @{ n = 0; igual = $true }
+        $counter = Join-Path $TestDrive "$name-paso.count"
+        $watch = {
+            param($workDir)
+            if (-not (Test-Path -LiteralPath $counter)) { return }
+            $c = try { [int](Get-Content -LiteralPath $counter -Raw).Trim() } catch { 0 }
+            if ($c -le 1) { return }
+            $sp = Join-Path $workDir '.driver-status.json'
+            if (-not (Test-Path -LiteralPath $sp)) { return }
+            $st = try { Get-DriverStatus -StatusPath $sp } catch { $null }
+            if ($st -and $st.globalStatus -eq 'RUNNING') {
+                $seen['n'] = $seen['n'] + 1
+                if ($st.reason -notmatch 'f1$') { $seen['igual'] = $false }
+            }
+        }
         $run = Invoke-FakeStepRun -Name $name -ClaudeSteps @($s1) -StepResponses @(
-            (New-StepLaunch $root 'f1'), 'esto no es json', [ordered]@{ action = 'done'; reason = 'completed' }) -ExtraEnv @{ PLAN_DRIVER_STEP_REFRESH_SECONDS = '2' }
+            (New-StepLaunch $root 'f1'), 'esto no es json', [ordered]@{ action = 'done'; reason = 'completed' }) -WhileRunning $watch -ExtraEnv @{ PLAN_DRIVER_STEP_REFRESH_SECONDS = '2' }
 
         $run.Status.globalStatus | Should Be 'DONE'
         @($run.Calls).Count | Should Be 1
         @($run.Status.history).Count | Should Be 1
+        # previa + al menos 1 refresco + posterior
+        [int](Get-Content -LiteralPath $counter -Raw).Trim() | Should BeGreaterThan 2
+        $seen['n'] | Should BeGreaterThan 0
+        $seen['igual'] | Should Be $true
+    }
+
+    It 'un paso que durante la sesión llega al tope de 15 s no cuelga la sesión ni cambia el resultado' {
+        $name = 'paso-refresco-tope'
+        $root = Get-StepRoot $name
+        $s1 = New-StepClaudeOk
+        $s1.sleepSeconds = 25
+        $lento = New-StepLaunch $root 'f1'
+        $lento.sleepSeconds = 17
+        $run = Invoke-FakeStepRun -Name $name -ClaudeSteps @($s1) -StepResponses @(
+            (New-StepLaunch $root 'f1'), $lento, [ordered]@{ action = 'done'; reason = 'completed' }) -ExtraEnv @{ PLAN_DRIVER_STEP_REFRESH_SECONDS = '2' }
+
+        $run.Status.globalStatus | Should Be 'DONE'
+        @($run.Calls).Count | Should Be 1
+        @($run.Status.history).Count | Should Be 1
+        @($run.Status.history | Where-Object { $_.cause -eq 'colgada' }).Count | Should Be 0
     }
 
     It '-StepCommand y -PlanFile juntos abortan' {

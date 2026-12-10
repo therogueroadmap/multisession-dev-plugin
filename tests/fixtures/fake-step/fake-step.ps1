@@ -6,7 +6,8 @@
 # un texto (se imprime tal cual, para probar salidas que no son JSON).
 # $env:FAKE_STEP_COUNTER es la ruta del archivo con el indice de la proxima respuesta
 # (0 si no existe). Cada llamada imprime la respuesta del indice actual e incrementa el
-# contador; cuando se acaban, repite la ultima.
+# contador; cuando se acaban, repite la ultima. Si la respuesta es un objeto con sleepSeconds > 0,
+# duerme esos segundos antes de imprimirla (el campo no se imprime).
 
 $ErrorActionPreference = 'Stop'
 
@@ -33,6 +34,11 @@ if (Test-Path -LiteralPath $counterPath) { $index = [int](Get-Content -LiteralPa
 Set-Content -LiteralPath $counterPath -Value ([string]($index + 1)) -Encoding ascii -NoNewline
 
 $response = $responses[[Math]::Min($index, $responses.Count - 1)]
+if ($response -isnot [string] -and $response.PSObject.Properties['sleepSeconds']) {
+    $sleepSeconds = [int]$response.sleepSeconds
+    $response.PSObject.Properties.Remove('sleepSeconds')
+    if ($sleepSeconds -gt 0) { Start-Sleep -Seconds $sleepSeconds }
+}
 $line = if ($response -is [string]) { $response } else { $response | ConvertTo-Json -Compress -Depth 8 }
 [Console]::Out.WriteLine($line)
 exit 0
