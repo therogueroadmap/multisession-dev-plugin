@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.3.2] — 2026-12-10
+
+### Added
+- External step mode: the step may return the optional fields `title`, `branch`, `cost_usd` and `git_bases` (keys equal to the `add_dirs` strings). They are used only in step mode. `Get-GitSummaryMulti` accepts `-BaseByRoot`; a missing base gives `error` for that repo and does not fall back to `develop`.
+- Status: `step` block (`title`, `costUsd`) for the dashboard. `workBranch` is published when `branch` is non-empty and differs from the current one; a step without a branch does not clear it.
+- Dashboard: step title, branch, sessions and cost as a fallback ("costo de tramos (FAD)"; sessions with `fallback_paso` read "<used> · sin tope por plan (máx. <budget>)").
+
+### Changed
+- The dashboard server stays alive until `DashboardIdleMinutes` (120 by default) after the driver ends, on purpose.
+- Documented the 15 s cap on the step query during the session (a failure or timeout is ignored).
+
 ## [0.3.1] - 2026-12-09
 
 ### Changed
