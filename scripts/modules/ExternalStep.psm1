@@ -176,4 +176,18 @@ function Get-WatchPathsSignature {
     return ($parts -join '|')
 }
 
-Export-ModuleMember -Function Invoke-ExternalStep, Resolve-ExternalStepOutcome, Get-WatchPathsSignature
+# Decide si toca refrescar el avance del dashboard: true cuando pasaron al menos IntervalSeconds desde
+# LastRefreshAt. MinValue (nunca refrescado) cuenta como vencido. Pura; ante cualquier error devuelve true.
+function Test-StepProgressRefreshDue {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([datetime]$Now, [datetime]$LastRefreshAt, [int]$IntervalSeconds)
+
+    try {
+        if ($LastRefreshAt -eq [datetime]::MinValue) { return $true }
+        return [bool](($Now - $LastRefreshAt).TotalSeconds -ge $IntervalSeconds)
+    }
+    catch { return $true }
+}
+
+Export-ModuleMember -Function Invoke-ExternalStep, Resolve-ExternalStepOutcome, Get-WatchPathsSignature, Test-StepProgressRefreshDue

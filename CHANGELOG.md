@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-09
+
+### Changed
+- External step mode (`-StepCommand`): the dashboard now refreshes the step's progress (`totalLevels`, `currentLevel`, `reason`) every 60 s during the session, instead of only between launches. A failure of that query is ignored with a warning. Plan mode does not change.
+
 ## [0.3.0] - 2026-12-08
 
 ### Added

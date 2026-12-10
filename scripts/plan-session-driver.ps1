@@ -774,10 +774,10 @@ function Get-StepGitSummary {
     return (Get-GitSummaryMulti -RepoRoots $roots)
 }
 
-function Publish-StepState {
-    # Modo paso externo, antes de lanzar la sesion: el progress del paso (label, done, total)
-    # reemplaza al Dependency Map en el dashboard (el label va como motivo) y el bloque git trae
-    # un resumen por repo. Nunca lanza.
+function Publish-StepProgress {
+    # Modo paso externo: publica solo el progress del paso (done/total como nivel y el label como
+    # motivo) y recuerda el label. Lo usan Publish-StepState (antes de la sesion) y el refresco del
+    # vigilante (durante la sesion). Nunca lanza.
     param($Step)
     try {
         $p = $Step.Progress
@@ -792,6 +792,14 @@ function Publish-StepState {
     }
     catch [System.Management.Automation.PipelineStoppedException] { throw }
     catch { Write-Warning "No se pudo publicar el avance del paso: $($_.Exception.Message)" }
+}
+
+function Publish-StepState {
+    # Modo paso externo, antes de lanzar la sesion: el progress del paso (label, done, total)
+    # reemplaza al Dependency Map en el dashboard (el label va como motivo) y el bloque git trae
+    # un resumen por repo. Nunca lanza.
+    param($Step)
+    Publish-StepProgress -Step $Step
     try { Set-DriverStatusBlock -StatusPath $statusPath -Name git -Value (Get-StepGitSummary -Step $Step) | Out-Null }
     catch [System.Management.Automation.PipelineStoppedException] { throw }
     catch { Write-Warning "No se pudo publicar el estado de git: $($_.Exception.Message)" }
@@ -1511,6 +1519,15 @@ while (($iter - $iterBase) -lt $sessionBudget) {
     $lastProgressAt = Get-Date
     $hung = $false
     $dashboardStop = $false
+    # Refresco del avance durante la sesion (solo paso externo): el paso previo ya publico, asi que la
+    # cuenta parte de ahora. PLAN_DRIVER_STEP_REFRESH_SECONDS es un gancho de pruebas (entero > 0).
+    $lastStepRefreshAt = $null
+    $stepRefreshSeconds = 60
+    if ($stepMode) {
+        $lastStepRefreshAt = Get-Date
+        $parsedRefresh = 0
+        if ([int]::TryParse([string]$env:PLAN_DRIVER_STEP_REFRESH_SECONDS, [ref]$parsedRefresh) -and $parsedRefresh -gt 0) { $stepRefreshSeconds = $parsedRefresh }
+    }
 
     while (-not $proc.HasExited) {
         # Ola 2b (DO-5): ticks de 1 s para leer el control; el heartbeat y la huella siguen la cadencia de LivenessPollSeconds.
@@ -1532,6 +1549,17 @@ while (($iter - $iterBase) -lt $sessionBudget) {
         if (((Get-Date) - $lastProgressAt).TotalMinutes -ge $attemptLivenessMinutes) {
             $hung = $true
             break
+        }
+        # El refresco solo publica avance: no decide ni reasigna $step, la huella ni el progreso del watchdog.
+        # Un fallo o timeout (15 s) del paso se ignora; la accion que devuelva no se mira.
+        if ($stepMode -and (Test-StepProgressRefreshDue -Now (Get-Date) -LastRefreshAt $lastStepRefreshAt -IntervalSeconds $stepRefreshSeconds)) {
+            $lastStepRefreshAt = Get-Date
+            try {
+                $refresh = Invoke-ExternalStep -Command $StepCommand -WorkingDirectory $repoRoot -TimeoutSeconds 15
+                if ($refresh.Ok -and $null -ne $refresh.Progress) { Publish-StepProgress -Step $refresh }
+            }
+            catch [System.Management.Automation.PipelineStoppedException] { throw }
+            catch { Write-Warning "No se pudo refrescar el avance del paso: $($_.Exception.Message)" }
         }
     }
 

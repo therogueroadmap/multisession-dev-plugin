@@ -170,3 +170,22 @@ Describe 'Get-WatchPathsSignature' {
         ($c -ne $a) | Should Be $true
     }
 }
+
+Describe 'Test-StepProgressRefreshDue' {
+    $now = [datetime]'2026-01-01T12:00:00'
+    It 'a 59 s no esta vencido' {
+        (Test-StepProgressRefreshDue -Now $now -LastRefreshAt $now.AddSeconds(-59) -IntervalSeconds 60) | Should Be $false
+    }
+    It 'a 60 s esta vencido' {
+        (Test-StepProgressRefreshDue -Now $now -LastRefreshAt $now.AddSeconds(-60) -IntervalSeconds 60) | Should Be $true
+    }
+    It 'a 61 s esta vencido' {
+        (Test-StepProgressRefreshDue -Now $now -LastRefreshAt $now.AddSeconds(-61) -IntervalSeconds 60) | Should Be $true
+    }
+    It 'MinValue cuenta como vencido' {
+        (Test-StepProgressRefreshDue -Now $now -LastRefreshAt ([datetime]::MinValue) -IntervalSeconds 60) | Should Be $true
+    }
+    It 'IntervalSeconds 0 esta vencido' {
+        (Test-StepProgressRefreshDue -Now $now -LastRefreshAt $now -IntervalSeconds 0) | Should Be $true
+    }
+}
