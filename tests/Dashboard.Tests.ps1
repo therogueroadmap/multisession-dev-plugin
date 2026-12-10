@@ -833,6 +833,35 @@ Describe 'dashboard.html (1c): logica pura y estructura' {
         $r.noNumero | Should BeNullOrEmpty
     }
 
+    It 'renderCostCap no pisa el costo del paso cuando no hay sesiones terminadas' -Skip:$noNode {
+        $html = Get-Content -LiteralPath $htmlPath -Raw
+        $pure = [regex]::Match($html, '(?s)// == puro:inicio ==(.*?)// == puro:fin ==').Groups[1].Value
+        $fn = [regex]::Match($html, '(?s)function renderCostCap\(data\) \{.*?\r?\n    \}\r?\n').Value
+        $fn | Should Not BeNullOrEmpty
+        $tail = @'
+
+function run(data) {
+  const els = {};
+  global.$ = id => els[id] || (els[id] = { style: {}, textContent: 'ini' });
+  renderCostCap(data);
+  return { total: els.totalCost ? els.totalCost.textContent : 'sin tocar', bar: els.costBar.style.display };
+}
+console.log(JSON.stringify({
+  paso: run({history: [], limits: {maxCostUsd: 10}, step: {costUsd: 3.5}}),
+  plan: run({history: [], limits: {maxCostUsd: 10}})
+}));
+'@
+        $file = Join-Path $TestDrive 'cap.js'
+        [IO.File]::WriteAllText($file, $pure + "`n" + $fn + $tail, [Text.UTF8Encoding]::new($false))
+        $out = & node $file 2>&1
+        if ($LASTEXITCODE -ne 0) { throw ("node fallo: " + ($out -join "`n")) }
+        $r = ($out -join "`n") | ConvertFrom-Json
+        $r.paso.total | Should Be 'sin tocar'
+        $r.paso.bar | Should Be 'none'
+        $r.plan.total | Should Not Be 'sin tocar'
+        $r.plan.bar | Should Be ''
+    }
+
     It '2a I6: retriesView cuenta reintentos de esta corrida' -Skip:$noNode {
         $r = Invoke-DashboardPure @'
 (function () {

@@ -1920,6 +1920,7 @@ Describe 'plan-session-driver (Ola 1b-driver: punta a punta con claude falso)' -
         $g = $run.Status.git
         $g.branch | Should Be 'feat/ola2a'
         $g.baseBranch | Should Be 'master'
+        ($null -eq $run.Status.PSObject.Properties['step']) | Should Be $true
         $g.ahead | Should Be 1
         @($g.commits).Count | Should Be 1
         @($g.commits)[0].subject | Should Be 'feat: añade a'
@@ -4001,10 +4002,15 @@ Describe 'plan-session-driver (paso externo: titulo, rama, costo y bases del pas
         $calls = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -in @('Publish-StepState', 'Publish-StepProgress') }, $true))
         $calls.Count | Should BeGreaterThan 0
         foreach ($c in $calls) {
-            $n = $c.Parent; $fn = $false; $guarded = $false
+            $prev = $c; $n = $c.Parent; $fn = $false; $guarded = $false
             while ($n) {
                 if ($n -is [System.Management.Automation.Language.FunctionDefinitionAst]) { $fn = $true; break }
-                if ($n -is [System.Management.Automation.Language.IfStatementAst] -and $n.Clauses[0].Item1.Extent.Text -match '\$stepMode') { $guarded = $true; break }
+                # Protegida solo si la llamada esta en el bloque del if (no en el else) y la condicion no esta negada.
+                if ($n -is [System.Management.Automation.Language.IfStatementAst] -and
+                    $n.Clauses[0].Item1.Extent.Text -match '\$stepMode' -and
+                    $n.Clauses[0].Item1.Extent.Text -notmatch '^\s*-not\s' -and
+                    [object]::ReferenceEquals($prev, $n.Clauses[0].Item2)) { $guarded = $true; break }
+                $prev = $n
                 $n = $n.Parent
             }
             ($fn -or $guarded) | Should Be $true

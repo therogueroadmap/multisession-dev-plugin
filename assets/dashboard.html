@@ -1678,6 +1678,11 @@
         bar.style.display = 'none';
         return;
       }
+      // Modo paso sin sesiones terminadas: no pisar el costo del paso con el total vacio.
+      if (view.total == null && stepCostView(data)) {
+        bar.style.display = 'none';
+        return;
+      }
       $('totalCost').textContent = view.text;
       $('costBarFill').style.width = (view.pct == null ? 0 : view.pct) + '%';
       bar.style.display = '';

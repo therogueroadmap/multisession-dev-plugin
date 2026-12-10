@@ -82,7 +82,7 @@ The driver runs the command before and after each session. The last non-empty li
 
 In this mode the driver does not require a repository and does not manage branches: that is up to the external tool (`-WorkDir`, `-UseCurrentBranch` and `-BranchName` are ignored, with a warning). There is no plan to derive the session budget from, so with `-MaxIterations 0` the budget falls back to 200 sessions (`fallback_paso`; plan mode keeps its own derived budget, with a fallback of 30). A runaway run is still bounded by `-NoProgressRetries` and `-MaxCostUsd`; pass `-MaxIterations` to set a different limit. The dashboard shows a git summary for each repo in `add_dirs`.
 
-Optional `launch` fields, used only in step mode:
+Optional step response fields (they can come in any response of the step), used only in step mode:
 
 - `title`: the step's title, shown by the dashboard.
 - `branch`: the work branch. It is published as `workBranch` when it is non-empty and differs from the current one; a step without `branch` does not clear it.
@@ -91,7 +91,7 @@ Optional `launch` fields, used only in step mode:
 
 The status file carries these data in a `step` block: `{ "title": ..., "costUsd": ... }`, only in step mode and only if the step returns any of them. With `fallback_paso` the dashboard shows sessions as `<used> · sin tope por plan (máx. <budget>)`.
 
-During a session the driver refreshes the step's progress every 60 s; that query has a 15 s cap, and a failure or timeout is ignored with a warning. After the driver ends, the dashboard server stays alive until `-DashboardIdleMinutes` (120 by default) without use, on purpose, so the final state can be read.
+During a session the driver refreshes the step's progress every 60 s; that query has a 15 s cap, and a failure or timeout is ignored with a warning. When the response carries `progress`, the refresh also publishes the `step` block (title and cost). After the driver ends, the dashboard server stays alive until `-DashboardIdleMinutes` (120 by default) without use, on purpose, so the final state can be read.
 
 ## Tests
 
