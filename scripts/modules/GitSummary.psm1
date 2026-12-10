@@ -175,7 +175,8 @@ function Get-GitSummaryMulti {
     param(
         [Parameter(Mandatory = $true)][AllowEmptyCollection()][AllowEmptyString()][string[]]$RepoRoots,
         [string]$GitPath = 'git',
-        [int]$TimeoutSeconds = 15
+        [int]$TimeoutSeconds = 15,
+        [hashtable]$BaseByRoot = $null
     )
 
     $repos = @(
@@ -187,7 +188,10 @@ function Get-GitSummaryMulti {
             try {
                 $name = Split-Path -Leaf ($root.TrimEnd('\', '/'))
                 $base = $null
-                try { $base = Resolve-WorkspaceBaseBranch -RepoRoot $root } catch { $base = $null }
+                # Base explicita (clave exacta): si no existe en el repo, Get-GitSummary
+                # devuelve error; no se cae en la base por defecto.
+                if ($null -ne $BaseByRoot -and $BaseByRoot.ContainsKey($root)) { $base = [string]$BaseByRoot[$root] }
+                else { try { $base = Resolve-WorkspaceBaseBranch -RepoRoot $root } catch { $base = $null } }
                 try {
                     $branch = (Invoke-GitSummaryStep -GitPath $GitPath -RepoRoot $root -Subcommand 'rev-parse' -Arguments @('--abbrev-ref', 'HEAD') -TimeoutSeconds $TimeoutSeconds).Trim()
                 }

@@ -1920,6 +1920,7 @@ Describe 'plan-session-driver (Ola 1b-driver: punta a punta con claude falso)' -
         $g = $run.Status.git
         $g.branch | Should Be 'feat/ola2a'
         $g.baseBranch | Should Be 'master'
+        ($null -eq $run.Status.PSObject.Properties['step']) | Should Be $true
         $g.ahead | Should Be 1
         @($g.commits).Count | Should Be 1
         @($g.commits)[0].subject | Should Be 'feat: añade a'
@@ -3905,5 +3906,114 @@ Describe 'plan-session-driver (refresco del avance durante la sesion: estructura
         $fn | Should Not BeNullOrEmpty
         $names = @($fn.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() })
         ($names -contains 'Publish-StepProgress') | Should Be $true
+    }
+}
+
+Describe 'plan-session-driver (paso externo: titulo, rama, costo y bases del paso)' {
+    Import-Module (Join-Path $moduleRoot 'scripts\modules\DriverStatus.psm1') -Force
+    Import-Module (Join-Path $moduleRoot 'scripts\modules\GitSummary.psm1') -Force
+
+    # Carga las tres funciones del paso desde el driver (AST) en el scope del test.
+    $script = Join-Path $moduleRoot 'scripts\plan-session-driver.ps1'
+    $tokens = $null; $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($script, [ref]$tokens, [ref]$errors)
+    foreach ($fn in @('Get-StepGitSummary', 'Publish-StepProgress', 'Publish-StepState')) {
+        $def = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fn }, $true)
+        . ([scriptblock]::Create($def.Extent.Text))
+    }
+
+    function New-StepObj([string]$Title = '', [string]$Branch = '', $CostUsd = $null, [hashtable]$GitBases = @{}, $AddDirs = @()) {
+        return [pscustomobject]@{ Progress = $null; AddDirs = $AddDirs; Title = $Title; Branch = $Branch; CostUsd = $CostUsd; GitBases = $GitBases }
+    }
+
+    It 'Set-DriverStatusBlock -Name step funciona sobre un estado viejo sin la propiedad' {
+        $path = Join-Path $TestDrive 'viejo-step.json'
+        @{ globalStatus = 'RUNNING'; history = @(); updatedAt = $null } | ConvertTo-Json | Set-Content -LiteralPath $path -Encoding utf8
+        Set-DriverStatusBlock -StatusPath $path -Name step -Value ([ordered]@{ title = 'T'; costUsd = 1.5 }) | Out-Null
+        $s = Get-DriverStatus -StatusPath $path
+        $s.step.title | Should Be 'T'
+        $s.step.costUsd | Should Be 1.5
+    }
+
+    It 'publica step, workBranch y usa la base dada en el bloque git' {
+        $statusPath = Join-Path $TestDrive 'a.json'
+        '{"globalStatus":"RUNNING","history":[],"updatedAt":null}' | Set-Content -LiteralPath $statusPath -Encoding utf8
+        $stepMode = $true
+        $repo = Join-Path $TestDrive 'repo-a'
+        New-Item -ItemType Directory -Path $repo -Force | Out-Null
+        git -C $repo init -q | Out-Null
+        Set-Content -LiteralPath (Join-Path $repo 'a.txt') -Value 'a' -Encoding ascii
+        git -C $repo add a.txt | Out-Null
+        git -C $repo -c user.name=t -c user.email=t@example.com commit -q -m init | Out-Null
+        git -C $repo branch rc | Out-Null
+        git -C $repo checkout -q -b feat/x | Out-Null
+
+        $stp = New-StepObj -Title 'Ticket X' -Branch 'feat/x' -CostUsd 2.5 -GitBases @{ $repo = 'rc' } -AddDirs @($repo)
+        Publish-StepState -Step $stp
+        $s = Get-DriverStatus -StatusPath $statusPath
+        $s.step.title | Should Be 'Ticket X'
+        $s.step.costUsd | Should Be 2.5
+        $s.workBranch | Should Be 'feat/x'
+        $s.git.repos[0].summary.baseBranch | Should Be 'rc'
+    }
+
+    It 'un paso de 0.3.1 (sin campos nuevos) no agrega step ni toca workBranch' {
+        $statusPath = Join-Path $TestDrive 'b.json'
+        '{"globalStatus":"RUNNING","history":[],"updatedAt":null,"workBranch":"previa","baseBranch":"main"}' | Set-Content -LiteralPath $statusPath -Encoding utf8
+        $stepMode = $true
+        Publish-StepProgress -Step (New-StepObj)
+        $s = Get-DriverStatus -StatusPath $statusPath
+        ($null -eq $s.PSObject.Properties['step']) | Should Be $true
+        $s.workBranch | Should Be 'previa'
+        $s.baseBranch | Should Be 'main'
+    }
+
+    It 'un paso sin rama conserva el workBranch anterior' {
+        $statusPath = Join-Path $TestDrive 'c.json'
+        '{"globalStatus":"RUNNING","history":[],"updatedAt":null}' | Set-Content -LiteralPath $statusPath -Encoding utf8
+        $stepMode = $true
+        Publish-StepProgress -Step (New-StepObj -Title 'T1' -Branch 'feat/uno')
+        Publish-StepProgress -Step (New-StepObj -Title 'T2' -Branch '')
+        $s = Get-DriverStatus -StatusPath $statusPath
+        $s.workBranch | Should Be 'feat/uno'
+        $s.step.title | Should Be 'T2'
+    }
+
+    It 'costo 0 sin titulo publica step' {
+        $statusPath = Join-Path $TestDrive 'd.json'
+        '{"globalStatus":"RUNNING","history":[],"updatedAt":null}' | Set-Content -LiteralPath $statusPath -Encoding utf8
+        $stepMode = $true
+        Publish-StepProgress -Step (New-StepObj -CostUsd 0.0)
+        $s = Get-DriverStatus -StatusPath $statusPath
+        $s.step.costUsd | Should Be 0
+    }
+
+    It 'fuera de modo paso no publica nada nuevo' {
+        $statusPath = Join-Path $TestDrive 'e.json'
+        '{"globalStatus":"RUNNING","history":[],"updatedAt":null}' | Set-Content -LiteralPath $statusPath -Encoding utf8
+        $stepMode = $false
+        Publish-StepProgress -Step (New-StepObj -Title 'T' -Branch 'feat/x' -CostUsd 1.0)
+        $s = Get-DriverStatus -StatusPath $statusPath
+        ($null -eq $s.PSObject.Properties['step']) | Should Be $true
+        ($null -eq $s.PSObject.Properties['workBranch']) | Should Be $true
+    }
+
+    It 'las llamadas a Publish-Step* del driver solo ocurren bajo $stepMode (modo de planes sin cambios)' {
+        $calls = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -in @('Publish-StepState', 'Publish-StepProgress') }, $true))
+        $calls.Count | Should BeGreaterThan 0
+        foreach ($c in $calls) {
+            $prev = $c; $n = $c.Parent; $fn = $false; $guarded = $false
+            while ($n) {
+                if ($n -is [System.Management.Automation.Language.FunctionDefinitionAst]) { $fn = $true; break }
+                # Protegida solo si la llamada esta en el bloque del if (no en el else) y la condicion no esta negada.
+                if ($n -is [System.Management.Automation.Language.IfStatementAst] -and
+                    $n.Clauses[0].Item1.Extent.Text -match '\$stepMode' -and
+                    $n.Clauses[0].Item1.Extent.Text -notmatch '^\s*-not\s' -and
+                    [object]::ReferenceEquals($prev, $n.Clauses[0].Item2)) { $guarded = $true; break }
+                $prev = $n
+                $n = $n.Parent
+            }
+            ($fn -or $guarded) | Should Be $true
+        }
     }
 }

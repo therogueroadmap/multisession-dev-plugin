@@ -8,7 +8,7 @@ It expects plans with a Dependency Map (a `Task | Depends On | Level` table), li
 
 ## Status
 
-Version 0.3.1. In progress: it is in the [catalog](https://github.com/therogueroadmap/marketplace),
+Version 0.3.2. In progress: it is in the [catalog](https://github.com/therogueroadmap/marketplace),
 and I am still testing it against real plans.
 I publish it to work on it in the open.
 
@@ -81,6 +81,17 @@ The driver runs the command before and after each session. The last non-empty li
 - `failed`: the run stops as failed (a `resume_command` is kept and shown in the notice). Non-JSON output, a line with `error`, or exit code other than 0 also count as `failed`. A step that does not answer in 60 s is killed and counts as `failed`.
 
 In this mode the driver does not require a repository and does not manage branches: that is up to the external tool (`-WorkDir`, `-UseCurrentBranch` and `-BranchName` are ignored, with a warning). There is no plan to derive the session budget from, so with `-MaxIterations 0` the budget falls back to 200 sessions (`fallback_paso`; plan mode keeps its own derived budget, with a fallback of 30). A runaway run is still bounded by `-NoProgressRetries` and `-MaxCostUsd`; pass `-MaxIterations` to set a different limit. The dashboard shows a git summary for each repo in `add_dirs`.
+
+Optional step response fields (they can come in any response of the step), used only in step mode:
+
+- `title`: the step's title, shown by the dashboard.
+- `branch`: the work branch. It is published as `workBranch` when it is non-empty and differs from the current one; a step without `branch` does not clear it.
+- `cost_usd`: the step's accumulated cost, used by the dashboard as a fallback (subtitle "costo de tramos (FAD)").
+- `git_bases`: object mapping each repo to its base branch for the git summary. Its keys must be the exact strings of `add_dirs`. A base that does not exist gives `error` for that repo; it does not fall back to `develop`.
+
+The status file carries these data in a `step` block: `{ "title": ..., "costUsd": ... }`, only in step mode and only if the step returns any of them. With `fallback_paso` the dashboard shows sessions as `<used> · sin tope por plan (máx. <budget>)`.
+
+During a session the driver refreshes the step's progress every 60 s; that query has a 15 s cap, and a failure or timeout is ignored with a warning. When the response carries `progress`, the refresh also publishes the `step` block (title and cost). After the driver ends, the dashboard server stays alive until `-DashboardIdleMinutes` (120 by default) without use, on purpose, so the final state can be read.
 
 ## Tests
 

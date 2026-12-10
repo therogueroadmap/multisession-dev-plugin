@@ -177,6 +177,22 @@ Describe 'GitSummary' {
     }
 }
 
+Describe 'Get-GitSummaryMulti: BaseByRoot' {
+    It 'usa la base dada, y develop sin el parametro' {
+        $r = New-TempRepo -Branches @('develop', 'releaseCandidate')
+        (Get-GitSummaryMulti -RepoRoots @($r)).repos[0].summary.baseBranch | Should Be 'develop'
+        $m = Get-GitSummaryMulti -RepoRoots @($r) -BaseByRoot @{ $r = 'releaseCandidate' }
+        $m.repos[0].summary.baseBranch | Should Be 'releaseCandidate'
+        $m.repos[0].error | Should BeNullOrEmpty
+    }
+    It 'una base inexistente da error y no cae en develop' {
+        $r = New-TempRepo -Branches @('develop', 'releaseCandidate')
+        $m = Get-GitSummaryMulti -RepoRoots @($r) -BaseByRoot @{ $r = 'nope' }
+        $m.repos[0].summary.error | Should Not BeNullOrEmpty
+        $m.repos[0].summary.baseBranch | Should Not Be 'develop'
+    }
+}
+
 Describe 'Get-GitSummaryMulti' {
     It 'resume dos repos en ramas distintas' {
         $api = New-TempRepo -Branches @('main')

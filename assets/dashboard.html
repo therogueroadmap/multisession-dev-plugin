@@ -898,10 +898,28 @@
       if (source === 'auto' && Number.isInteger(r) && r > 0 && Number.isInteger(budget) && budget % (1 + r) === 0) {
         expected = budget / (1 + r);
       }
-      const text = expected != null
-        ? `${used} de ${expected} previstas · tope ${budget}`
-        : `${used} / ${budget}` + (source ? ` (${source})` : '');
+      let text;
+      if (source === 'fallback_paso') text = `${used} · sin tope por plan (máx. ${budget})`;
+      else if (expected != null) text = `${used} de ${expected} previstas · tope ${budget}`;
+      else text = `${used} / ${budget}` + (source ? ` (${source})` : '');
       return { used, budget, expected, source, text };
+    }
+
+    // Modo paso externo: sin planFile el titulo del paso ocupa su lugar en el encabezado.
+    function headerView(status) {
+      const s = status || {};
+      const plan = s.planFile || (s.step && s.step.title) || '(plan no detectado)';
+      const branch = s.workBranch || 'rama sin dato';
+      return { plan, branch };
+    }
+
+    // Modo paso externo: costo de los tramos (FAD) cuando ninguna sesion trae telemetry.costUsd.
+    function stepCostView(status) {
+      const history = status && Array.isArray(status.history) ? status.history : [];
+      if (history.some(h => h && h.telemetry && typeof h.telemetry.costUsd === 'number')) return null;
+      const c = status && status.step ? status.step.costUsd : null;
+      if (typeof c !== 'number' || !isFinite(c)) return null;
+      return { text: '$' + c.toFixed(2), sub: 'costo de tramos (FAD)' };
     }
 
     // 2a I6: reintentos de esta corrida frente al maximo por sesion.
@@ -1644,11 +1662,24 @@
       sub.textContent = `${withCost.length} de ${history.length} sesiones con dato`;
     }
 
+    // Modo paso externo: sin costo por sesion, muestra el costo de los tramos que publica el driver.
+    function renderStepCost(data) {
+      const view = stepCostView(data);
+      if (!view) return;
+      $('totalCost').textContent = view.text;
+      $('totalCostSub').textContent = view.sub;
+    }
+
     // 2a I5: con tope (limits.maxCostUsd > 0) muestra acumulado / tope y la barra; sin tope, la oculta.
     function renderCostCap(data) {
       const view = costView(data);
       const bar = $('costBar');
       if (view.cap == null) {
+        bar.style.display = 'none';
+        return;
+      }
+      // Modo paso sin sesiones terminadas: no pisar el costo del paso con el total vacio.
+      if (view.total == null && stepCostView(data)) {
         bar.style.display = 'none';
         return;
       }
@@ -2196,8 +2227,9 @@
       }
 
       safeRender('meta', () => {
+        const hv = headerView(data);
         $('meta').textContent =
-          `${projectLabel(data.projectPath)} — ${data.planFile || '(plan no detectado)'} — ${data.workBranch || 'rama sin dato'} — actualizado ${timeLabel(data.updatedAt, true)}`;
+          `${projectLabel(data.projectPath)} — ${hv.plan} — ${hv.branch} — actualizado ${timeLabel(data.updatedAt, true)}`;
       });
 
       safeRender('globalStatus', () => {
@@ -2217,7 +2249,7 @@
       safeRender('kpi-elapsed', () => {
         $('kpi-elapsed').textContent = formatDuration(elapsedMs(data, Date.now())) || '—';
       });
-      safeRender('totalCost', () => { renderTotalCost(data.history || []); renderCostCap(data); });
+      safeRender('totalCost', () => { renderTotalCost(data.history || []); renderStepCost(data); renderCostCap(data); });
       safeRender('phase-badge', () => {
         const badge = $('phase-badge');
         const pb = phaseBadge(data);

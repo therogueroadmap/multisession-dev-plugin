@@ -771,6 +771,10 @@ function Get-StepGitSummary {
     # Modo paso externo: resumen git por repo de los add_dirs del paso (Get-GitSummaryMulti nunca lanza).
     param($Step)
     $roots = [string[]]@($(if ($null -ne $Step) { $Step.AddDirs }) | Where-Object { $_ })
+    # Bases por repo que trae el paso (ruta -> base); sin entradas, la base de siempre.
+    if ($null -ne $Step -and $Step.GitBases -is [hashtable] -and $Step.GitBases.Count -gt 0) {
+        return (Get-GitSummaryMulti -RepoRoots $roots -BaseByRoot $Step.GitBases)
+    }
     return (Get-GitSummaryMulti -RepoRoots $roots)
 }
 
@@ -788,6 +792,20 @@ function Publish-StepProgress {
             if ($p.PSObject.Properties['label'] -and $p.label) { $label = [string]$p.label; $script:lastStepLabel = $label }
             Set-DriverStatusProgress -StatusPath $statusPath -TotalLevels $total -CurrentLevel $done | Out-Null
             if ($label) { Set-DriverStatusReason -StatusPath $statusPath -Reason $label | Out-Null }
+        }
+        if ($stepMode) {
+            # Titulo y costo del paso como bloque step; solo si el paso trae alguno (un paso de 0.3.1 no).
+            if ($Step.Title -or $null -ne $Step.CostUsd) {
+                Set-DriverStatusBlock -StatusPath $statusPath -Name step -Value ([ordered]@{ title = [string]$Step.Title; costUsd = $Step.CostUsd }) | Out-Null
+            }
+            # Rama de trabajo: solo si el paso la trae y cambio; un paso sin rama no borra la anterior.
+            # En modo paso el driver no fija base, asi que Set-DriverStatusBranch limpiar baseBranch es aceptable.
+            if ($Step.Branch) {
+                $currentBranch = $null
+                $current = Get-DriverStatus -StatusPath $statusPath
+                if ($null -ne $current -and $current.PSObject.Properties['workBranch']) { $currentBranch = $current.workBranch }
+                if ($currentBranch -ne $Step.Branch) { Set-DriverStatusBranch -StatusPath $statusPath -WorkBranch ([string]$Step.Branch) | Out-Null }
+            }
         }
     }
     catch [System.Management.Automation.PipelineStoppedException] { throw }

@@ -787,6 +787,81 @@ Describe 'dashboard.html (1c): logica pura y estructura' {
         $r.noDivisible.text | Should Be '3 / 7 (auto)'
     }
 
+    It 'sessionsView con fallback_paso indica que no hay tope por plan' -Skip:$noNode {
+        $r = Invoke-DashboardPure @'
+(function () {
+  const h = [{iter:1}];
+  return {
+    paso: sessionsView({history:h, limits:{sessionBudget:200, budgetSource:'fallback_paso', iterBase:0}}),
+    auto: sessionsView({history:h, limits:{sessionBudget:8, budgetSource:'auto', iterBase:0}})
+  };
+})()
+'@
+        $r.paso.text | Should Be ('1 ' + [char]0x00B7 + ' sin tope por plan (m' + [char]0x00E1 + 'x. 200)')
+        $r.auto.text | Should Be '1 / 8 (auto)'
+    }
+
+    It 'headerView usa planFile, luego step.title, luego el texto por defecto' -Skip:$noNode {
+        $r = Invoke-DashboardPure @'
+({
+  a: headerView({planFile:'p.md', step:{title:'T'}, workBranch:'b'}),
+  b: headerView({step:{title:'T'}}),
+  c: headerView({})
+})
+'@
+        $r.a.plan | Should Be 'p.md'
+        $r.a.branch | Should Be 'b'
+        $r.b.plan | Should Be 'T'
+        $r.b.branch | Should Be 'rama sin dato'
+        $r.c.plan | Should Be '(plan no detectado)'
+        $r.c.branch | Should Be 'rama sin dato'
+    }
+
+    It 'stepCostView muestra el costo del paso solo sin costo por sesion' -Skip:$noNode {
+        $r = Invoke-DashboardPure @'
+({
+  paso: stepCostView({history:[], step:{costUsd:3.5}}),
+  conSesion: stepCostView({history:[{iter:1, telemetry:{costUsd:1}}], step:{costUsd:3.5}}),
+  sinStep: stepCostView({history:[]}),
+  noNumero: stepCostView({history:[], step:{costUsd:'x'}})
+})
+'@
+        $r.paso.text | Should Be '$3.50'
+        $r.paso.sub | Should Be 'costo de tramos (FAD)'
+        $r.conSesion | Should BeNullOrEmpty
+        $r.sinStep | Should BeNullOrEmpty
+        $r.noNumero | Should BeNullOrEmpty
+    }
+
+    It 'renderCostCap no pisa el costo del paso cuando no hay sesiones terminadas' -Skip:$noNode {
+        $html = Get-Content -LiteralPath $htmlPath -Raw
+        $pure = [regex]::Match($html, '(?s)// == puro:inicio ==(.*?)// == puro:fin ==').Groups[1].Value
+        $fn = [regex]::Match($html, '(?s)function renderCostCap\(data\) \{.*?\r?\n    \}\r?\n').Value
+        $fn | Should Not BeNullOrEmpty
+        $tail = @'
+
+function run(data) {
+  const els = {};
+  global.$ = id => els[id] || (els[id] = { style: {}, textContent: 'ini' });
+  renderCostCap(data);
+  return { total: els.totalCost ? els.totalCost.textContent : 'sin tocar', bar: els.costBar.style.display };
+}
+console.log(JSON.stringify({
+  paso: run({history: [], limits: {maxCostUsd: 10}, step: {costUsd: 3.5}}),
+  plan: run({history: [], limits: {maxCostUsd: 10}})
+}));
+'@
+        $file = Join-Path $TestDrive 'cap.js'
+        [IO.File]::WriteAllText($file, $pure + "`n" + $fn + $tail, [Text.UTF8Encoding]::new($false))
+        $out = & node $file 2>&1
+        if ($LASTEXITCODE -ne 0) { throw ("node fallo: " + ($out -join "`n")) }
+        $r = ($out -join "`n") | ConvertFrom-Json
+        $r.paso.total | Should Be 'sin tocar'
+        $r.paso.bar | Should Be 'none'
+        $r.plan.total | Should Not Be 'sin tocar'
+        $r.plan.bar | Should Be ''
+    }
+
     It '2a I6: retriesView cuenta reintentos de esta corrida' -Skip:$noNode {
         $r = Invoke-DashboardPure @'
 (function () {
