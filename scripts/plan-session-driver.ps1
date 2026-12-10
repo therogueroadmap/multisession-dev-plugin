@@ -672,6 +672,8 @@ $finalSummary = $null
 $step = $null
 $nextStep = $null
 $script:lastStepLabel = ''
+# Ultimo paso cuyo bloque git se publico con exito (modo paso); el cierre lo reutiliza.
+$script:lastStepGitStep = $null
 # Un --add-dir por cada add_dirs del paso vigente; vacio en el modo de planes.
 $stepAddDirArgs = @()
 # Fase 2 (M9): sesiones seguidas sin avance del checkpoint, y si la rama de
@@ -817,7 +819,10 @@ function Publish-StepGit {
     # escribe, asi un paso vacio no borra el ultimo bloque conocido. Nunca lanza.
     param($Step)
     if (@($Step.AddDirs | Where-Object { $_ }).Count -eq 0) { return }
-    try { Set-DriverStatusBlock -StatusPath $statusPath -Name git -Value (Get-StepGitSummary -Step $Step) | Out-Null }
+    try {
+        Set-DriverStatusBlock -StatusPath $statusPath -Name git -Value (Get-StepGitSummary -Step $Step) | Out-Null
+        $script:lastStepGitStep = $Step
+    }
     catch [System.Management.Automation.PipelineStoppedException] { throw }
     catch { Write-Warning "No se pudo publicar el estado de git: $($_.Exception.Message)" }
 }
@@ -874,7 +879,16 @@ function Publish-DriverGit {
     # escritura del status.
     # En modo paso externo publica un resumen por repo de los add_dirs del paso.
     param([AllowNull()][string]$BaseBranch)
-    if ($stepMode) { Publish-StepGit -Step $step; return }
+    if ($stepMode) {
+        # Paso mas reciente primero: el de tras la sesion (si trae add_dirs), luego el ultimo
+        # publicado (refresco) y por ultimo el del lanzamiento. Asi el cierre no vuelve a
+        # escribir los repos de un ticket anterior.
+        $gitStep = $step
+        if ($script:lastStepGitStep) { $gitStep = $script:lastStepGitStep }
+        if ($stepAfter -and @($stepAfter.AddDirs | Where-Object { $_ }).Count -gt 0) { $gitStep = $stepAfter }
+        Publish-StepGit -Step $gitStep
+        return
+    }
     try {
         $summary = Get-GitSummary -RepoRoot $repoRoot -BaseBranch $BaseBranch
         Set-DriverStatusBlock -StatusPath $statusPath -Name git -Value $summary | Out-Null

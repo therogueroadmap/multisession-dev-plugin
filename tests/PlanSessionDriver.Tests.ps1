@@ -3868,6 +3868,25 @@ Describe 'plan-session-driver (paso externo: punta a punta)' -Tag 'Slow' {
         @($run.Status.git.repos)[0].path | Should Be $repo
     }
 
+    It 'al terminar la sesion el bloque git conserva los repos del ultimo refresco, no los del lanzamiento' {
+        $name = 'paso-refresco-git-ultimo'
+        $root = Get-StepRoot $name
+        $repoA = Join-Path $root 'api'
+        $repoB = Join-Path $root 'web'
+        $s1 = New-StepClaudeOk
+        $s1.sleepSeconds = 8
+        $previa = New-StepLaunch $root 'f1'
+        $previa.add_dirs = @($repoA)
+        $durante = New-StepLaunch $root 'f1'
+        $durante.add_dirs = @($repoB)
+        $run = Invoke-FakeStepRun -Name $name -ClaudeSteps @($s1) -StepResponses @(
+            $previa, $durante, [ordered]@{ action = 'done'; reason = 'completed' }) -ExtraEnv @{ PLAN_DRIVER_STEP_REFRESH_SECONDS = '2' }
+
+        $run.Status.globalStatus | Should Be 'DONE'
+        @($run.Status.git.repos).Count | Should Be 1
+        @($run.Status.git.repos)[0].path | Should Be $repoB
+    }
+
     It '-StepCommand y -PlanFile juntos abortan' {
         $root = Join-Path $TestDrive 'paso-excluyentes'
         New-Item -ItemType Directory -Path $root -Force | Out-Null
