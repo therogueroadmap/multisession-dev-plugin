@@ -89,6 +89,45 @@ Describe 'Invoke-ExternalStep' {
     }
 }
 
+Describe 'Invoke-ExternalStep: title, branch, cost_usd y git_bases' {
+    It 'lee los campos nuevos' {
+        $json = '{"action":"launch","prompt":"p","title":"FAD K completo","branch":"fix/K","cost_usd":3.5,"git_bases":{"C:\\r":"releaseCandidate","C:\\v":"","C:\\n":5}}'
+        $cmd = New-FakeStep -Body "Write-Output '$json'"
+        $s = Invoke-ExternalStep -Command $cmd -WorkingDirectory $TestDrive
+        $s.Title | Should Be 'FAD K completo'
+        $s.Branch | Should Be 'fix/K'
+        $s.CostUsd | Should Be 3.5
+        $s.CostUsd.GetType().Name | Should Be 'Double'
+        $s.GitBases['C:\r'] | Should Be 'releaseCandidate'
+        $s.GitBases.Count | Should Be 1
+    }
+    It 'cost_usd entero se convierte a double' {
+        $cmd = New-FakeStep -Body "Write-Output '{`"action`":`"launch`",`"prompt`":`"p`",`"cost_usd`":2}'"
+        $s = Invoke-ExternalStep -Command $cmd -WorkingDirectory $TestDrive
+        $s.CostUsd.GetType().Name | Should Be 'Double'
+        $s.CostUsd | Should Be 2
+    }
+    It 'sin los campos nuevos quedan vacios' {
+        $cmd = New-FakeStep -Body "Write-Output '{`"action`":`"launch`",`"prompt`":`"p`"}'"
+        $s = Invoke-ExternalStep -Command $cmd -WorkingDirectory $TestDrive
+        $s.Title | Should Be ''
+        $s.Branch | Should Be ''
+        ($null -eq $s.CostUsd) | Should Be $true
+        $s.GitBases.Count | Should Be 0
+    }
+    It 'cost_usd no numerico y git_bases no objeto dan null y vacio' {
+        $cmd = New-FakeStep -Body "Write-Output '{`"action`":`"launch`",`"prompt`":`"p`",`"cost_usd`":`"x`",`"git_bases`":[1]}'"
+        $s = Invoke-ExternalStep -Command $cmd -WorkingDirectory $TestDrive
+        ($null -eq $s.CostUsd) | Should Be $true
+        $s.GitBases.Count | Should Be 0
+    }
+    It 'cost_usd booleano da null' {
+        $cmd = New-FakeStep -Body "Write-Output '{`"action`":`"launch`",`"prompt`":`"p`",`"cost_usd`":true}'"
+        $s = Invoke-ExternalStep -Command $cmd -WorkingDirectory $TestDrive
+        ($null -eq $s.CostUsd) | Should Be $true
+    }
+}
+
 Describe 'Invoke-ExternalStep: codificacion UTF-8' {
     It 'los caracteres no ASCII de la salida llegan intactos' {
         $mid = [string][char]0x00B7; $ene = [string][char]0x00F1

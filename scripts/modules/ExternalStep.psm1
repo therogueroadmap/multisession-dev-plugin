@@ -16,6 +16,7 @@ function New-FailedStep {
         Ok = $false; Action = 'failed'; Prompt = ''; Effort = ''; Fingerprint = ''
         Progress = $null; AddDirs = [string[]]@(); WatchPaths = [string[]]@()
         Reason = $Reason; Summary = ''; ResumeCommand = ''; Raw = $Raw
+        Title = ''; Branch = ''; CostUsd = $null; GitBases = @{}
     }
 }
 
@@ -31,6 +32,29 @@ function Get-JsonStringArray {
     $p = $Object.PSObject.Properties[$Name]
     if ($null -eq $p -or $null -eq $p.Value) { return [string[]]@() }
     return [string[]]@(@($p.Value) | ForEach-Object { [string]$_ })
+}
+
+# Costo acumulado: solo numeros JSON (int o double); cualquier otro tipo da $null.
+function Get-JsonDouble {
+    param($Object, [string]$Name)
+    $p = $Object.PSObject.Properties[$Name]
+    if ($null -eq $p -or $null -eq $p.Value) { return $null }
+    $v = $p.Value
+    if ($v -is [bool] -or $v -isnot [ValueType] -or $v -is [char] -or $v -is [datetime]) { return $null }
+    if ($v -is [int] -or $v -is [long] -or $v -is [double] -or $v -is [decimal] -or $v -is [single]) { return [double]$v }
+    return $null
+}
+
+# Mapa ruta -> base: solo valores string no vacios; si no es objeto, queda vacio.
+function Get-JsonStringMap {
+    param($Object, [string]$Name)
+    $map = @{}
+    $p = $Object.PSObject.Properties[$Name]
+    if ($null -eq $p -or $p.Value -isnot [pscustomobject]) { return $map }
+    foreach ($e in $p.Value.PSObject.Properties) {
+        if ($e.Value -is [string] -and $e.Value.Trim()) { $map[[string]$e.Name] = [string]$e.Value }
+    }
+    return $map
 }
 
 function Invoke-ExternalStep {
@@ -110,6 +134,10 @@ function Invoke-ExternalStep {
             Summary       = Get-JsonString $obj 'summary'
             ResumeCommand = Get-JsonString $obj 'resume_command'
             Raw           = $last
+            Title         = Get-JsonString $obj 'title'
+            Branch        = Get-JsonString $obj 'branch'
+            CostUsd       = Get-JsonDouble $obj 'cost_usd'
+            GitBases      = Get-JsonStringMap $obj 'git_bases'
         }
     }
     catch {
