@@ -672,6 +672,8 @@ $finalSummary = $null
 $step = $null
 $nextStep = $null
 $script:lastStepLabel = ''
+# Ultimo paso cuyo bloque git se publico con exito (modo paso); el cierre lo reutiliza.
+$script:lastStepGitStep = $null
 # Un --add-dir por cada add_dirs del paso vigente; vacio en el modo de planes.
 $stepAddDirArgs = @()
 # Fase 2 (M9): sesiones seguidas sin avance del checkpoint, y si la rama de
@@ -812,15 +814,26 @@ function Publish-StepProgress {
     catch { Write-Warning "No se pudo publicar el avance del paso: $($_.Exception.Message)" }
 }
 
+function Publish-StepGit {
+    # Modo paso externo: unica via que escribe el bloque git. Si el paso no trae add_dirs no
+    # escribe, asi un paso vacio no borra el ultimo bloque conocido. Nunca lanza.
+    param($Step)
+    if (@($Step.AddDirs | Where-Object { $_ }).Count -eq 0) { return }
+    try {
+        Set-DriverStatusBlock -StatusPath $statusPath -Name git -Value (Get-StepGitSummary -Step $Step) | Out-Null
+        $script:lastStepGitStep = $Step
+    }
+    catch [System.Management.Automation.PipelineStoppedException] { throw }
+    catch { Write-Warning "No se pudo publicar el estado de git: $($_.Exception.Message)" }
+}
+
 function Publish-StepState {
     # Modo paso externo, antes de lanzar la sesion: el progress del paso (label, done, total)
     # reemplaza al Dependency Map en el dashboard (el label va como motivo) y el bloque git trae
     # un resumen por repo. Nunca lanza.
     param($Step)
     Publish-StepProgress -Step $Step
-    try { Set-DriverStatusBlock -StatusPath $statusPath -Name git -Value (Get-StepGitSummary -Step $Step) | Out-Null }
-    catch [System.Management.Automation.PipelineStoppedException] { throw }
-    catch { Write-Warning "No se pudo publicar el estado de git: $($_.Exception.Message)" }
+    Publish-StepGit -Step $Step
 }
 
 function Save-SessionStreamLog {
@@ -866,8 +879,18 @@ function Publish-DriverGit {
     # escritura del status.
     # En modo paso externo publica un resumen por repo de los add_dirs del paso.
     param([AllowNull()][string]$BaseBranch)
+    if ($stepMode) {
+        # Paso mas reciente primero: el de tras la sesion (si trae add_dirs), luego el ultimo
+        # publicado (refresco) y por ultimo el del lanzamiento. Asi el cierre no vuelve a
+        # escribir los repos de un ticket anterior.
+        $gitStep = $step
+        if ($script:lastStepGitStep) { $gitStep = $script:lastStepGitStep }
+        if ($stepAfter -and @($stepAfter.AddDirs | Where-Object { $_ }).Count -gt 0) { $gitStep = $stepAfter }
+        Publish-StepGit -Step $gitStep
+        return
+    }
     try {
-        $summary = if ($stepMode) { Get-StepGitSummary -Step $step } else { Get-GitSummary -RepoRoot $repoRoot -BaseBranch $BaseBranch }
+        $summary = Get-GitSummary -RepoRoot $repoRoot -BaseBranch $BaseBranch
         Set-DriverStatusBlock -StatusPath $statusPath -Name git -Value $summary | Out-Null
     }
     catch { Write-Warning "No se pudo publicar el estado de git: $($_.Exception.Message)" }
@@ -1568,13 +1591,14 @@ while (($iter - $iterBase) -lt $sessionBudget) {
             $hung = $true
             break
         }
-        # El refresco solo publica avance: no decide ni reasigna $step, la huella ni el progreso del watchdog.
+        # El refresco solo publica avance y git: no decide ni reasigna $step, la huella ni el progreso del watchdog.
         # Un fallo o timeout (15 s) del paso se ignora; la accion que devuelva no se mira.
         if ($stepMode -and (Test-StepProgressRefreshDue -Now (Get-Date) -LastRefreshAt $lastStepRefreshAt -IntervalSeconds $stepRefreshSeconds)) {
             $lastStepRefreshAt = Get-Date
             try {
                 $refresh = Invoke-ExternalStep -Command $StepCommand -WorkingDirectory $repoRoot -TimeoutSeconds 15
                 if ($refresh.Ok -and $null -ne $refresh.Progress) { Publish-StepProgress -Step $refresh }
+                if ($refresh.Ok) { Publish-StepGit -Step $refresh }
             }
             catch [System.Management.Automation.PipelineStoppedException] { throw }
             catch { Write-Warning "No se pudo refrescar el avance del paso: $($_.Exception.Message)" }
