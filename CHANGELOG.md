@@ -5,7 +5,7 @@
 ## [0.3.3] — 2026-12-10
 
 ### Changed
-- Modo paso: el bloque git se refresca durante la sesión y no se vacía con un paso sin `add_dirs`.
+- External step mode: the git block refreshes during the session and is not cleared by a step without `add_dirs`. Plan mode does not change.
 
 ## [0.3.2] — 2026-12-10
 
